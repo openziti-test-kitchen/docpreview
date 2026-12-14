@@ -534,16 +534,11 @@ level=WARN msg="this build has no URL of its own; the branch URL is unaffected"
 
 The comment never mentions it.
 
-:::warning A pruned build's share outlives its artifacts until the next restart
-
-This applies only with `build_shares: true`. `keep_builds` deletes artifact directories. It doesn't withdraw that
-build's share or release its name. Those are cleaned up at the next start. Until then, the name counts against your
-zrok quota and the URL still resolves, onto a directory that is gone. The dashboard marks the build as no longer
-openable, but a link someone saved still points at it. Restart the daemon if that matters to you.
+With `build_shares: true`, pruning a build also withdraws its share, releases its name, and clears its URL from the
+dashboard. If one of those steps fails, the daemon logs a warning, and the hourly sweep collects the share or name left
+behind.
 
 When you turn `build_shares` off, the per-build shares already published are deleted at the next start.
-
-:::
 
 ## `vault`
 

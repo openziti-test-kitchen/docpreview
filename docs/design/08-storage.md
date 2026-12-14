@@ -195,7 +195,7 @@ At startup, in this order:
    URL and still has artifacts. That set is the keep-set, and it is assembled before anything is deleted or
    published.
 2. **Ask the exposer what it already has.** `Adoptable(ctx)`, keyed by publication key. Optional: an exposer that
-   cannot answer means step 4 creates everything, which is what this used to do unconditionally.
+   cannot answer means step 4 creates everything.
 3. **Reap what nothing claims.** `exposer.Reap(ctx, keep)`.
 4. **Restore each publication**, adopting where the exposer already holds one and creating where it does not, then
    the same for each build share (`restoreBuildShares`). A build whose artifacts are gone has its two share columns
@@ -209,17 +209,17 @@ just restored.
 
 ### Why the keep-set, and not `Reap(ctx, nil)`
 
-This used to reap with an empty keep-set, on the reasoning that nothing serving can have survived the process that
-served it. Half of that is true. The **overlay listener** dies with the process; the **share** does not — it lives
-on the controller, holds its name, and can be bound by a new listener through its token.
+An empty keep-set assumes nothing serving can survive the process that served it. Half of that is true. The
+**overlay listener** dies with the process. The **share** does not: it lives on the controller, holds its name, and
+can be bound by a new listener through its token.
 
-Deleting them all therefore paid twice for nothing. Measured on 2026-07-30 against the hosted zrok controller, for
+Deleting them all pays twice for nothing. Measured on 2026-07-30 against the hosted zrok controller, for
 two pull requests and thirteen publications: **85 seconds** to delete them, then **183 seconds** to create thirteen
 identical ones, with every preview URL 404ing throughout and no build able to start. The same restart with adoption
 takes **3 seconds**.
 
-So the rule is now: delete only what the database no longer claims — a torn-down preview, a pruned build, a share
-left behind by a create that timed out after succeeding — and bind a listener to everything else. A failed adoption
+So the rule is: delete only what the database no longer claims (a torn-down preview, a pruned build, a share left
+behind by a create that timed out after succeeding), and bind a listener to everything else. A failed adoption
 falls through to `Publish`, which replaces whatever holds the name, so the fallback is also the cleanup.
 
 Only `ready` rows are republished. A `failed` row describes a build that produced nothing; a `torn-down` one
@@ -253,8 +253,7 @@ Under exposers whose address is not derived from the name, republishing yields a
 the row is rewritten and a fresh `ready` report is published, because a comment pointing at a dead URL is worse
 than no comment.
 
-This used to matter constantly: the local exposer allocated an ephemeral port per preview, so *every* URL moved
-on *every* restart. It now serves previews on a path derived from the name, which is stable — see
+The local exposer serves previews on a path derived from the name, which is stable across restarts. See
 [02-exposers.md](02-exposers.md).
 
 ## Sweeping

@@ -197,10 +197,8 @@ stopped being scannable at exactly the point it started being useful.
 Each row shows the project's **newest** preview and per-state count chips. The rest are a dropdown inside the
 expanded row, labelled `branch · #num · state · 4m ago`, newest first.
 
-Within a project, order is by time alone. It used to rank state first (`failed`, `building`, `queued`,
-`ready`), so a failed build from Nov 04 sat above a Ready one from Nov 05 and Skipped sank to the bottom whatever
-its age. The dropdown prints a time on every entry, and an order that disagrees with those times reads as
-unsorted.
+Within a project, order is by time alone, not by state. The dropdown prints a time on every entry, and an order
+that disagrees with those times reads as unsorted.
 
 Projects are still ordered by their row's state, so a project whose newest build failed rises to the top. The
 count chips say when an older preview in the project is broken.
@@ -263,20 +261,18 @@ hand what the element gave for free: `role`, `tabindex="0"`, and Enter/Space in 
 what. `tools/dashboardtest/clicks.mjs` selects the rows by class rather than by tag for exactly this reason.
 
 An entry with nothing left to open is a plain `div` with no role, dimmed, and says so in its tooltip. The **server**
-decides that, not the page: `Openable` is set at assembly (`internal/daemon/daemon.go:1494`), because retention
-prunes older builds and an entry can name a live preview and a build that is gone. It used to be "does the preview
-still exist", checked in the page, which was the right question only while a preview had one build. The preview
-check stays as well, since a torn-down preview cannot be revealed whatever the server says about its build. Dimmed
-rather than removed, because a build that ran is worth knowing about after its artifacts are pruned — and dimmed
-rather than merely inert, because a row identical to its clickable neighbours that does nothing is the thing this
-rail was reported for twice.
+decides that, not the page: `Openable` is set at assembly (`internal/daemon/daemon.go`), because retention prunes
+older builds and an entry can name a live preview and a build that is gone. "Does the preview still exist" is the
+wrong question once a preview has more than one build. The page also checks the preview, since a torn-down preview
+cannot be revealed whatever the server says about its build. Dimmed rather than removed, because a build that ran is
+worth knowing about after its artifacts are pruned. Dimmed rather than merely inert, because a row that looks like
+its clickable neighbours and does nothing reads as broken.
 
 ### An entry opens the build it names, not just the preview
 
-Clicking one used to call `reveal(preview_id)` and ignore the commit — while its own tooltip promised to open the
-build. Every preview of one repository shares a project row, so the visible effect was re-picking the preview
-*inside* a row that was usually already open, and clicking an entry for the preview already showing did nothing at
-all. It read as a dead button, which is what it was reported as.
+Its tooltip promises to open the build, so a click cannot stop at `reveal(preview_id)`. Every preview of one
+repository shares a project row, so revealing the preview alone only re-picks it *inside* a row that is usually
+already open, and an entry for the preview already showing would do nothing at all.
 
 `reveal` now takes the commit and selects that build in the picker, matching on the build id's suffix — a build id
 is `<date>-<time>-<short sha>` and the event carries only the sha. The newest build takes the picker's empty value
@@ -330,9 +326,9 @@ Above the log is what you are looking at; below it is how you are looking at it.
 on top, because they are navigation and belong with the row's own controls. **Following**, **Expand** and
 **Download** sit in a second bar under the terminal (`.logfoot`, `internal/daemon/dashboard.html:1126-1131`).
 
-They all used to share one bar, which put those three a few pixels from the row's **Open** button — the one control
-here anybody reaches for often. So the cost of a misclick was landing on a different preview or losing your place in
-a live log. Nothing destructive is adjacent to them now.
+One shared bar would put those three a few pixels from the row's **Open** button, the one control here anybody
+reaches for often, and a misclick would land on a different preview or lose your place in a live log. Nothing
+destructive is adjacent to them.
 
 ### The banner
 
@@ -377,12 +373,10 @@ a file shows a truncated copy that never updates. There is no separate synthetic
 build *is* the latest, so the extra entry said the same thing twice and made the list one longer than the number
 of builds.
 
-**Shown from the first build, not the second** (`internal/daemon/dashboard.html:1379`). It used to be hidden below
-two entries, on the reasoning that a one-item picker is useless — hidden rather than greyed out, because a
-greyed-out control invites clicking where nothing at all reads as "there is only one build". The reasoning was
-wrong: the entry carries the outcome and the age, so with one build it is not a picker at all, it is the only place
-the dashboard says whether that build succeeded. Hiding it left a failed build with no visible result beside the
-row. It is hidden now only when there are no builds to list.
+**Shown from the first build, not the second** (`loadBuilds` in `internal/daemon/dashboard.html`). A one-item
+picker looks useless, but the entry carries the outcome and the age, so with one build it is the only place the
+dashboard says whether that build succeeded. Hiding it would leave a failed build with no visible result beside the
+row. It is hidden only when there are no builds to list.
 
 Fetched on demand from `/logs/{preview}` when a row expands (`loadBuilds`, `internal/daemon/dashboard.html:1352`,
 called from `updateBody` at `1213`), not folded into `/status`. A status payload carrying every build of every
@@ -481,12 +475,12 @@ reveal a build log inverts that.
 It is a **sibling** of the toggle button, not inside it: an anchor nested in a button is invalid markup and
 would both navigate and toggle.
 
-**A URL, not a state, decides whether it is clickable** (`updateGoLink`, `internal/daemon/dashboard.html:1059`). It
-used to require `state === "ready"`, which greyed the button on every rebuild — but a rebuild withdraws nothing: the
-previous build is still published and still serving, which is the whole point of building the new one beside it
-rather than in place. The button went grey exactly when somebody was most likely to be watching a build and wanting
-to look at what is live. When the state is not `ready` the tooltip says which build is behind the link, so a
-stale-looking page is explained rather than confusing.
+**A URL, not a state, decides whether it is clickable** (`updateGoLink`, `internal/daemon/dashboard.html`).
+Requiring `state === "ready"` would grey the button on every rebuild, but a rebuild withdraws nothing: the previous
+build is still published and still serving, because the new one builds beside it rather than in place. The button
+would go grey exactly when somebody is most likely watching a build and wants to look at what is live. When the
+state is not `ready` the tooltip says which build is behind the link, so a stale-looking page is explained rather
+than confusing.
 
 A preview with no URL is the other case and still greys: nothing has ever been published for it, or it has been
 withdrawn, and rendering that as live sends the reader to an error page. An anchor with no `href` is not a link,
@@ -531,12 +525,11 @@ but a select can only open while focused — so the update is stashed in `datase
 
 ### 4. State is not markup
 
-`updateHead` returns early when the head is the active element, to avoid stealing focus by replacing it. The
-`open` class and `aria-expanded` used to be set at the *bottom* of that function, past the guard.
-
-Clicking a row makes the button the active element. So the guard fired, the class never went on, `term()` —
-which selects `.item.open .term` — found nothing, and **the first expand of any row showed an empty log** until
-some other click moved focus. They are now set unconditionally in `renderList`, before `updateHead` runs.
+`updateHead` returns early when the head is the active element, to avoid stealing focus by replacing it. So the
+`open` class and `aria-expanded` are set unconditionally in `renderList`, before `updateHead` runs, never past
+that guard. Clicking a row makes the button the active element. If they were set past the guard, the class would
+never go on, `term()` (which selects `.item.open .term`) would find nothing, and **the first expand of any row would
+show an empty log** until some other click moved focus.
 
 A class other code queries by is state. It does not belong behind a repaint optimisation.
 

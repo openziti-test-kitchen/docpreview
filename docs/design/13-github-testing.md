@@ -2,17 +2,16 @@
 
 ## The problem this document solves
 
-Every line in `internal/scm/github` that touches the network has never run. The webhook parser is tested
-(`internal/scm/github/webhook_test.go`) because it is a pure function of bytes; everything past it — the JWT, the
-token exchange, the comment upsert, the changed-file walk, the check run, the error classifier — has only ever been
-read. `docs/design/11-github-setup-state.md` treats one live pull request as the proof, and it would be: a single run
-exercises the whole path at once. It is also a proof that needs a person with a browser, a tunnel, two GitHub
-accounts and an hour, which means it happens rarely and proves nothing about the commit after it.
+The webhook parser is tested (`internal/scm/github/webhook_test.go`) because it is a pure function of bytes. Past it,
+`internal/scm/github/api_test.go` stands a fake API in front of the client and covers the error classifier, the 401
+retry and the token cache. The rest of the path (the JWT's claims, the comment upsert as a sequence, the changed-file
+walk, the check run, `CloneURL`) is proven only by running against api.github.com. A live pull request exercises the
+whole path at once, but it needs a person with a browser, a tunnel, two GitHub accounts and an hour, so it happens
+rarely and proves nothing about the commit after it.
 
-So the plan is inverted from how the work was sequenced. Almost everything on that list is testable without GitHub,
-because the client reaches the network through exactly one seam — `Client.cfg.APIBase`,
-`internal/scm/github/github.go:53` — and that seam is already a config field, `api_base`
-(`internal/config/config.go:359`). Point it at an
+Almost all of that path is testable without GitHub, because the client reaches the network through exactly one seam,
+`Client.cfg.APIBase` (`internal/scm/github/github.go`), and that seam is already a config field, `api_base`
+(`internal/config/config.go`). Point it at an
 `httptest.Server` and the real client makes real requests against a server we control and can assert on. What is left
 for the live run is small and genuinely un-fakeable: that our beliefs about api.github.com's actual responses are
 correct, and that a fork PR from a stranger's account behaves as the parser assumes.
@@ -26,17 +25,21 @@ not payload-shape failures. A programmable fake can be asked "how many POSTs did
 | Path | Covered today | By |
 |---|---|---|
 | Signature verification, payload → `scm.Event` | yes | `internal/scm/github/webhook_test.go` |
-| Fork refusal at the parser | yes | `webhook_test.go:119` |
+| Fork refusal at the parser, including a null head repository | yes | `webhook_test.go:119`, `webhook_test.go:149` |
 | 401 with no diagnostic detail at the ingress | yes, against a stub client | `internal/daemon/ingress_test.go:114` |
 | Client construction across a vault unlock | yes | `cmd/nfpreview/rewire_test.go` |
 | Supersede ownership, commit phase | yes, at unit level | `internal/daemon/supersede_test.go`, `commit_test.go` |
-| App JWT, installation token, caching, refresh | **no** | — |
-| Comment upsert, marker matching, Retract | **no** | — |
-| Check run create/update | **no** | — |
-| `ChangedFiles` pagination, empty diff, truncation | **no** | — |
-| Rate-limit and error classification | **no** | — |
-| `CloneURL`'s token escaping and host derivation | **no** | — |
-| Supersede under webhook-shaped timing | **no** | — |
+| Rate-limit and error classification, and the retry loop | yes | `api_test.go:100-357` |
+| 401: fresh token and one retry, then give up | yes | `api_test.go:379`, `api_test.go:412` |
+| Installation token cached across requests | yes | `api_test.go:433` |
+| Marker matching, decoy comments | yes | `findcomment_test.go` |
+| `UpdateOnly` reports never post | yes | `updateonly_test.go` |
+| App JWT claims, token refresh at the margin, per-installation tokens | **no** | |
+| Comment upsert as a sequence, pagination, Retract | **no** | |
+| Check run create/update | **no** | |
+| `ChangedFiles` pagination, empty diff, truncation | **no** | |
+| `CloneURL`'s token escaping and host derivation | **no** | |
+| Supersede under webhook-shaped timing | **no** | |
 
 The daemon's tests substitute `fakeClient` (`internal/daemon/ingress_test.go:25`), which is the right stand-in for
 testing the daemon and the wrong one for testing GitHub: it returns canned values and records calls, so every
@@ -44,8 +47,10 @@ assertion about it is an assertion about the test.
 
 ## 1. The fake GitHub API
 
-One `httptest.Server` in `internal/scm/github/fake_test.go`, in-package, so a test can build a `*Client` by struct
-literal the way `webhook_test.go:19` already does and skip the vault entirely.
+`apiFixture` (`internal/scm/github/api_test.go`) is the start of it: an `httptest.Server` that owns the token
+exchange and hands every other request to a per-test handler. It checks no headers, does not verify the JWT, and
+does not page. The fake below is what it grows into, in-package, so a test can build a `*Client` by struct literal
+the way `webhook_test.go:19` already does and skip the vault entirely.
 
 ```go
 type fakeGitHub struct {
@@ -73,22 +78,22 @@ Every endpoint the client calls, found by reading the client rather than by gues
 | Method and path | Called from | Auth | Must answer |
 |---|---|---|---|
 | `POST /app/installations/{id}/access_tokens` | `auth.go:121` | App JWT | **201** and `{"token","expires_at"}` |
-| `GET /app` | `github.go:81` | App JWT | 200 and `{"slug","name"}` |
-| `GET /repos/{o}/{r}/pulls/{n}/files` | `github.go:167` | token | JSON array of `{filename, previous_filename}` |
-| `GET /repos/{o}/{r}/issues/{n}/comments` | `github.go:254` | token | JSON array of `{id, body}` |
-| `POST /repos/{o}/{r}/issues/{n}/comments` | `github.go:222` | token | `{"id"}` |
-| `PATCH /repos/{o}/{r}/issues/comments/{id}` | `github.go:234` | token | any 2xx |
-| `DELETE /repos/{o}/{r}/issues/comments/{id}` | `github.go:391` | token | any 2xx |
-| `GET /repos/{o}/{r}/commits/{sha}/check-runs` | `github.go:320` | token | `{"check_runs":[{"id"}]}` |
-| `POST /repos/{o}/{r}/check-runs` | `github.go:308` | token | any 2xx |
-| `PATCH /repos/{o}/{r}/check-runs/{id}` | `github.go:315` | token | any 2xx |
+| `GET /app` | `github.go:118` | App JWT | 200 and `{"slug","name"}` |
+| `GET /repos/{o}/{r}/pulls/{n}/files` | `github.go:418` | token | JSON array of `{filename, previous_filename}` |
+| `GET /repos/{o}/{r}/issues/{n}/comments` | `github.go:553` | token | JSON array of `{id, body}` |
+| `POST /repos/{o}/{r}/issues/{n}/comments` | `github.go:525` | token | `{"id"}` |
+| `PATCH /repos/{o}/{r}/issues/comments/{id}` | `github.go:500` | token | any 2xx |
+| `DELETE /repos/{o}/{r}/issues/comments/{id}` | `github.go:700` | token | any 2xx |
+| `GET /repos/{o}/{r}/commits/{sha}/check-runs` | `github.go:619` | token | `{"check_runs":[{"id"}]}` |
+| `POST /repos/{o}/{r}/check-runs` | `github.go:607` | token | any 2xx |
+| `PATCH /repos/{o}/{r}/check-runs/{id}` | `github.go:614` | token | any 2xx |
 
 The 201 is not a detail. `doOnce` accepts anything under 300 but the token exchange demands exactly
 `http.StatusCreated` (`auth.go:136`), so a fake that answers 200 there fails every test with "requesting installation
 token: 200 OK", which reads like a GitHub problem and is not one.
 
 The `files`, comment-list and check-run handlers must honour `per_page` and `page` themselves rather than returning a
-fixed array. Pagination termination in the client is `len(batch) < perPage` (`github.go:185`, `github.go:269`), so a
+fixed array. Pagination termination in the client is `len(batch) < perPage` (`github.go:436`, `github.go:568`), so a
 fake that ignores `page` and always returns 100 entries turns `ChangedFiles` into a 30-request loop and `findComment`
 into an infinite one — `findComment` has no page bound at all, which is worth knowing and is itself a thing to test.
 
@@ -126,7 +131,7 @@ if err := c.Publish(ctx, report(scm.StateReady)); err != nil { t.Fatal(err) }
 gh.wantWrites(t, "POST /repos/acme/docs/issues/42/comments")  // ordered, one line per write
 ```
 
-`gh.client` sets `APIBase` to the server URL, which also drags the GHE branch of `CloneURL` (`github.go:127`) into
+`gh.client` sets `APIBase` to the server URL, which also drags the GHE branch of `CloneURL` (`github.go:374`) into
 every test for free, since the URL is not `https://api.github.com`. Nothing in `config` validates the GitHub block —
 there is no `github.` reference anywhere in `internal/config/config.go` — so injection needs no test-only escape
 hatch. If a scheme check is ever added it must exempt loopback, or this whole approach dies.
@@ -146,15 +151,9 @@ Worth a test because both constants exist to work around clock skew on a laptop 
 (`auth.go:38`), the symptom of getting them wrong is a 401 that mentions nothing about clocks, and a well-meaning
 change from nine minutes to ten breaks only on hosts whose clock runs fast.
 
-### The installation token is exchanged, cached, and refreshed
+### The installation token is refreshed, per installation
 
-Three tests, because they fail independently.
-
-*Exchanged and cached*: two `ChangedFiles` calls for the same installation must produce exactly one
-`POST /app/installations/{id}/access_tokens`. `doOnce` asks for a token on every single request, and one
-`Publish` makes up to five requests — list comments, patch comment, list check runs, patch check run — so a broken
-cache means five token exchanges per state change and four state changes per pull request. That is a rate-limit
-budget spent entirely on authentication.
+Caching is covered (`TestInstallationTokenIsCachedAcrossRequests`). Two cases are not.
 
 *Refreshed*: the fake returns `expires_at` at now+4 minutes, inside `tokenRefreshMargin` (`auth.go:48`), and the
 second call must exchange again. Then now+1 hour, and it must not. Then `expires_at` absent entirely, which the
@@ -167,19 +166,8 @@ several. Presenting installation A's token for B's repository returns 404, which
 
 ### A 401 mid-build is handled
 
-`do` now retries a 401 exactly once with a fresh token, calling `authenticator.invalidate` in between, because a
-cached token can be revoked without expiring — a permissions change, a suspension, a reinstall — and the expiry
-margin never notices. That retry is the single most test-shaped piece of logic in the client, and the fake is the only
-way to drive it: three cases, all keyed on the ledger.
-
-*A transient 401 recovers.* The fake 401s the first `PATCH .../issues/comments/{id}` and succeeds on the next. Assert
-the ledger contains, in order: the failing PATCH, a second `POST /app/installations/{id}/access_tokens`, the
-succeeding PATCH — and that the two PATCHes presented **different** tokens. Without the second exchange the retry is
-just a repeat of the same rejected credential, and it would still pass a test that only counted PATCHes.
-
-*A persistent 401 gives up after one retry.* The fake 401s everything. Assert exactly two attempts and exactly two
-token exchanges, then an error. The flag is deliberately not a counter, and the failure mode of turning it into one is
-an infinite loop against a genuine permissions problem.
+`do` retries a 401 once with a fresh token ([09-scm.md](09-scm.md)). Recovery and giving up after one retry are
+covered (`api_test.go:379`, `api_test.go:412`). One client case and two daemon cases are not.
 
 *The retry does not duplicate a write.* The 401 must be injected on a `PATCH`, and the assertion is that exactly one
 comment exists afterwards. `do` is method-agnostic, so a retried `POST .../issues/comments` would post twice — which
@@ -203,32 +191,19 @@ Drive `Publish` five times with one `PreviewID` and states queued → building �
 `POST .../issues/42/comments` in the ledger, four `PATCH .../issues/comments/{id}` all to the same id, one comment in
 the fake's list, and the marker (`internal/scm/scm.go:133`) appearing exactly once in the final body.
 
-The part that makes this test worth more than the obvious version is the decoys. Pre-seed the fake with a human
-comment, a comment whose body contains the literal string `nfpreview` but no marker, and a comment carrying a
-*different* preview's marker. `findComment` matches with `strings.Contains` (`github.go:265`), so all three must be
-skipped. The last one is the one that matters: `Marker` embeds the preview ID specifically so two nfpreview instances
-on one repository do not fight over one comment, and that claim has never been executed.
-
-Then the inverse: two different `PreviewID`s on the same pull request number must produce two comments.
+The decoys (a human comment, a comment quoting a marker, another preview's marker) are covered by
+`TestFindCommentIgnoresOtherComments`. What is not covered is the sequence above, and the inverse: two different
+`PreviewID`s on the same pull request number must produce two comments.
 
 Pagination too. Seed 150 comments with ours last, and assert `findComment` walks two pages and finds it. `findComment`
-is the one loop in the client with no page bound (`github.go:253`); a fake that mishandles `page` would hang the test
+is the one loop in the client with no page bound (`github.go:552`); a fake that mishandles `page` would hang the test
 suite, which is a good reason for the fake to be strict about it.
 
 ### The revision counter increments correctly
 
-This one has to be stated precisely, because the number does not exist where the documents say it does.
-`docs/design/09-scm.md:33` shows `revision 6` inside a rendered GitHub comment, and `RenderComment`
-(`internal/scm/comment.go:24`) never emits a revision. The counter is a sqlite column
-(`internal/store/store.go:75`) incremented by `UpsertComment` (`internal/store/store.go:312`), and the only caller is
-the local simulator's `Publish` (`internal/scm/local/local.go:279`), rendered on the `/pr` page
-(`internal/daemon/ingress.go:265`).
-
-So: the counter test belongs in `internal/store` — two upserts leave `revision == 2` with `created_at` preserved and
-`updated_at` advanced, which is what "one comment, updated" means. On the GitHub side the equivalent observable is
-the write ledger, and the assertion is the one above: one POST, N PATCHes, one comment id. Either `09-scm.md` is
-wrong or the renderer lost a field; the discrepancy is the kind a test of the renderer's output would have caught,
-and writing that test is cheaper than deciding which.
+Only the local simulator has one ([09-scm.md](09-scm.md)). Its test belongs in `internal/store`: two upserts leave
+`revision == 2` with `created_at` preserved and `updated_at` advanced. On the GitHub side the equivalent observable
+is the write ledger above: one POST, N PATCHes, one comment id.
 
 ### A newer push supersedes an older build
 
@@ -241,10 +216,10 @@ Four cases against the fake's paging handler:
 - 237 files: exactly three requests, `per_page=100`, pages 1/2/3, and 237 entries back in order.
 - An empty diff: one request, a nil slice, no error. This is the skip path, so the daemon-level assertion is that the
   report is `StateSkipped` and the previous preview keeps serving.
-- 3100 files: the walk stops at `maxChangedFilePages` (`github.go:159`) and logs a warning (`github.go:190`). Assert
+- 3100 files: the walk stops at `maxChangedFilePages` (`github.go:405`) and logs a warning (`github.go:441`). Assert
   exactly 30 requests — the bound is there so a pathological pull request cannot pin a worker on pagination, and an
   off-by-one that removes it is invisible until it happens in production.
-- A rename: `previous_filename` set, and both paths in the result (`github.go:181`). A file moved out of `docs/`
+- A rename: `previous_filename` set, and both paths in the result (`github.go:432`). A file moved out of `docs/`
   is a documentation change even though its new path matches no doc glob, and that reasoning is only in a comment.
 
 ### A fork pull request is refused
@@ -269,52 +244,33 @@ end to end.
 
 ### Rate limits, secondary rate limits, and the classifier
 
-Table test over `errorFromResponse` and `retryAfterFrom`, driven through the fake so the real response path runs:
+Covered by `api_test.go`: epoch resets, both secondary-limit shapes, the genuine 403, the retry bound, zero versus
+absent `Retry-After`, cancellation mid-wait, and the 5xx non-retry. Three rows are not:
 
 | Response | Expected |
 |---|---|
-| 403 with `X-RateLimit-Remaining: 0` | `RateLimited`, `Retryable()` |
-| 403 with remaining 47 and no `Retry-After` | not rate-limited, not retryable |
-| 403 with remaining 47 and `Retry-After: 60` | `RateLimited`, `RetryAfter == 60s` |
-| 403 with remaining 47 and "secondary rate limit" in the message | `RateLimited` |
-| 429 | `RateLimited` |
-| `X-RateLimit-Reset` at epoch now+120 | `RetryAfter` within a second of 120s |
-| `X-RateLimit-Reset` in the past | `RetryAfter == 0`, never negative |
 | `Retry-After` as an HTTP-date | parsed, and a past date gives 0 |
-| 500, 502 | `Retryable()` |
 | 404 | `IsNotFound`, not retryable |
 | 403 with an HTML body from a proxy | message is the trimmed body, not a JSON decode error |
 
-Plain 403 must not be retryable: a permissions problem is the more common cause of one and retrying it spins forever.
-The secondary limit is the opposite mistake — it fires on burst rather than volume, which is exactly what a supersede
-storm produces, and classifying it as a permissions error turns a wait into a build that fails with the comment stuck
-on "Building". The `Retry-After`-versus-`X-RateLimit-Reset` precedence and the two encodings of each are why this is a
-table and not three assertions: every branch of `retryAfterFrom` is one line and every one of them is a plausible
-place to invert a comparison.
-
-One finding to record rather than fix here: `Retryable()`, `RetryAfter` and `IsNotFound` have no callers anywhere in
-the tree. The classification is correct and informs no decision. Pin the classification with these tests and treat the
-missing consumer as open work — a classifier nobody calls is dead code that reads like a safety net, and the tests are
-what make it safe to add the consumer later.
-
 ### The check run is a convenience, and behaves like one
 
-- A 500 from the check-run endpoints must leave `Publish` returning nil with the comment written (`github.go:205`).
+- A 500 from the check-run endpoints must leave `Publish` returning nil with the comment written (`github.go:456`).
   The comment is the durable artifact; losing a status line is cosmetic.
-- No `PATCH` body may carry `head_sha` (`github.go:314`), because GitHub rejects it as an update field.
-- Two runs sharing the name: `findCheckRun` takes the first (`github.go:334`). Assert it, so the arbitrary choice is
+- No `PATCH` body may carry `head_sha` (`github.go:613`), because GitHub rejects it as an update field.
+- Two runs sharing the name: `findCheckRun` takes the first (`github.go:633`). Assert it, so the arbitrary choice is
   recorded as a choice.
-- `Retract` deletes the comment and issues no DELETE against check-runs (`github.go:378`).
+- `Retract` deletes the comment and issues no DELETE against check-runs (`github.go:680`).
 
 ### `CloneURL` builds a credential, and nothing else sees it
 
 With `APIBase` at the fake's URL, `CloneURL` must produce `http://x-access-token:<escaped>@127.0.0.1:PORT/acme/docs.git`
-— scheme and host derived from the base (`github.go:140`, `github.go:147`), token `url.QueryEscape`d
-(`github.go:136`). That branch exists for GitHub Enterprise and is otherwise never executed by anything.
+— scheme and host derived from the base (`github.go:386`, `github.go:393`), token `url.QueryEscape`d
+(`github.go:382`). That branch exists for GitHub Enterprise and is otherwise never executed by anything.
 
 Then the negative: force a failure after the token is minted and assert the token string appears in no returned
 error and in no log line captured by a `slog` handler the test installs. `CloneURL`'s doc comment claims this
-(`github.go:117`) and nothing checks it.
+(`github.go:352`) and nothing checks it.
 
 ## 3. The supersede test, and how to make it deterministic
 
@@ -380,8 +336,8 @@ covers.
 
 ## 4. Driving a real `serve` across a restart
 
-`11-github-setup-state.md:71` records four bugs, all found by using the page and none by the tests, and diagnoses it
-correctly: the tests assert request and response, and every one of those bugs lived in a *sequence* — open the page,
+The first live setup found four bugs, all by using the setup page and none by the tests. The reason is that the
+tests assert request and response, and every one of those bugs lived in a *sequence* — open the page,
 set a passphrase, restart, come back. `rewire_test.go` closes part of it by asserting on the sequence rather than the
 shape, but in one process, with the vault opened by a helper rather than by the daemon at boot.
 
@@ -431,7 +387,7 @@ breaks the *next* run and looks like a different bug.
 ### The sequence it asserts
 
 1. Start with no vault. `GET /api/secrets` reports locked and no vault; `POST /webhook/github` is 501, which is the
-   truth — nothing could be verified (`11-github-setup-state.md:57`).
+   truth: nothing could be verified.
 2. `POST /api/secrets/unlock` with a passphrase. Assert 200 **and that `vault.age` exists on disk before the kill** —
    that is the bug from `secrets_test.go:204`, seen this time through a socket.
 3. `PUT github.private_key` and `POST github.webhook_secret/generate`. `/webhook/github` stops answering 501.
@@ -448,8 +404,8 @@ steps share a data directory and are meaningless individually.
 
 ## 5. The live smoke test
 
-The part a person does. Numbered because the order matters and because a half-finished run is worse than none — the
-App is left pointing at a tunnel that no longer exists.
+The part a person does. Numbered because the order matters, and because a half-finished run leaves the App pointing
+at a tunnel that no longer exists. Steps 1-5 ran when the App was first set up; nothing records a run of 6-11.
 
 1. **Tunnel.** `zrok share public 127.0.0.1:8471`, note the public URL, and confirm `https://<share>/healthz` returns
    `ok` from a network that is not this machine — a phone works. If that fails, nothing after it means anything.
@@ -470,42 +426,37 @@ App is left pointing at a tunnel that no longer exists.
 8. **Rotate `github.webhook_secret` in the UI without updating the App.** The next push is a 401 with an empty body in
    Recent Deliveries. Put it back and confirm deliveries succeed again.
 9. **Close the pull request.** The comment disappears, the preview URL 404s, and the check run stays on the commit
-   (`github.go:378`).
+   (`github.go:680`).
 10. **Come back after an hour and push once more.** This is the only exercise of installation-token refresh against
     GitHub's real expiry (`auth.go:112`); everything before it runs inside one token's lifetime.
 11. **Uninstall the App.** Nothing in nfpreview reacts to an uninstall — the previews stay live and the rows stay in
     the database. Confirm that is what happens, and record it as a deliberate limit or a TODO.
 
-Steps 1–5 are the run that lets `11-github-setup-state.md` be deleted. Steps 6–11 are the ones worth doing once,
-before anyone else uses this.
+Steps 6–11 are the ones worth doing once, before anyone else uses this.
 
 ## The order to build it in
 
-1. `internal/scm/github/fake_test.go`: the server, the ledger, the key, the fixture, the strict header and auth
-   assertions. Nothing else can be written first, and every later step is short because of it.
-2. The auth tests: JWT shape, exchange-and-cache, refresh at the margin, absent `expires_at`, per-installation
-   isolation, and the three 401-retry cases — transient, persistent, and "does the retry duplicate a POST".
-3. The comment tests: upsert with decoys, marker per preview, pagination in `findComment`, `Retract`, the check-run
+1. Grow `apiFixture` into the fake: the ledger, paging, and the strict header and JWT assertions. Every later step
+   is short because of it.
+2. The auth tests still missing: JWT claims, refresh at the margin, absent `expires_at`, per-installation isolation,
+   and "does the 401 retry duplicate a POST".
+3. The comment tests: upsert as a sequence, marker per preview, pagination in `findComment`, `Retract`, the check-run
    behaviours, `CloneURL`.
 4. `ChangedFiles`: 237 files, empty, 3100, rename.
-5. Error classification: the full response table, and every branch of `retryAfterFrom`. Note as open work that
-   `Retryable()` and `RetryAfter` have no caller.
+5. The three classifier rows still missing.
 6. Widen `testIngress` to accept an `scm.Client`, install a real one, and move the bad-signature and fork-refusal
    assertions to where they cost zero API calls to prove.
 7. The supersede test on the gated token exchange. Run it `-race -count 20` before believing it.
 8. The `serve`-across-a-restart test in `cmd/nfpreview`.
-9. The live smoke run, once, with a human. Then delete `11-github-setup-state.md` and fold whatever survives into
-   `09-scm.md`.
+9. Steps 6-11 of the live smoke run, once, with a human.
 
 Steps 1–5 need no other package to change. Step 6 is the only one that edits an existing test fixture, which is why
 it is late.
 
 ## Not verified
 
-- **Line numbers in `internal/scm/github`.** `github.go` and `auth.go` were being edited while this was written — the
-  401 retry and the `Retry-After` handling landed mid-document — so anything cited past `do` is named by function
-  rather than by line, and the auth cites may have drifted by a few lines. The claims are from reading the code as it
-  stands; the line numbers are a convenience.
+- **Line numbers in `internal/scm/github`.** They drift as the client changes. Where a cite and the code disagree,
+  the function name is the reliable half.
 - **api.github.com's actual responses.** That the token exchange returns 201, that `X-RateLimit-Reset` is epoch
   seconds, that secondary limits use `Retry-After`, that a check-run PATCH rejects `head_sha` — all from
   documentation and memory, not from a live response. The fake encodes my beliefs about GitHub, and only §5 checks
@@ -513,8 +464,6 @@ it is late.
 - **That an `http.Client` request cancellation surfaces in an `httptest` handler as `r.Context().Done()`.** True of
   `net/http` as I understand it, and the whole determinism argument in §3 rests on it, but nothing in this repository
   exercises it today. Prove it with a five-line spike before writing the supersede test.
-- **`docs/design/09-scm.md:33`** showing `revision 6` in a GitHub comment that `RenderComment` cannot produce. I do
-  not know whether that is a stale document or a lost feature.
 - **Whether `SecretsAdmin.Available()` accepts `127.0.0.1:0`.** The restart test writes a real port into the config so
   it should not arise, but I read `secrets.go:86` only by name, not by body.
 - **Windows port reuse timing** after closing the probe listener in §4. The one-retry mitigation is a guess at the

@@ -1,10 +1,10 @@
 // Package bitbucket talks to Bitbucket Cloud.
 //
 // The second implementation of scm.Client, and the one that made the interface
-// honest. Read docs/design/15-bitbucket.md before changing anything here: almost
-// every decision in this package was made against a live workspace rather than
-// against documentation, and several of the differences from GitHub are not the
-// ones you would guess.
+// honest. Read the Bitbucket section of docs/design/09-scm.md before changing
+// anything here: almost every decision in this package was made against a live
+// workspace rather than against documentation, and several of the differences
+// from GitHub are not the ones you would guess.
 //
 // The three that cost the most if forgotten:
 //
@@ -668,8 +668,7 @@ func (c *Client) upsertComment(ctx context.Context, r scm.Report) error {
 		var created struct {
 			ID int64 `json:"id"`
 		}
-		if err := c.do(ctx, r.PR.Repo.Owner, r.PR.Repo.Name,
-			http.MethodPost, path, payload, &created); err != nil {
+		if err := c.create(ctx, r.PR.Repo.Owner, r.PR.Repo.Name, path, payload, &created); err != nil {
 			return fmt.Errorf("creating preview comment on %s: %w", r.PR, err)
 		}
 		c.rememberComment(r.PreviewID, created.ID)
@@ -1013,6 +1012,23 @@ func (c *Client) forgetComment(previewID string) {
 // rate-limit signalling are different enough that a shared implementation would be a
 // switch on platform wearing a trenchcoat.
 func (c *Client) do(ctx context.Context, owner, repo, method, path string, in, out any) error {
+	return c.send(ctx, owner, repo, method, path, in, out, true)
+}
+
+// create POSTs a request that makes something new each time it is sent, such as a comment.
+//
+// It does not retry a 5xx. A 500 does not say the request failed, only that the answer did:
+// the comment may well exist, and a retry posts a second one on the pull request. A 429 is
+// still retried, because a rate limit is refused before Bitbucket acts. The next report finds
+// a comment that was created anyway by its marker and edits it. The GitHub client makes the
+// same choice for the same reason.
+func (c *Client) create(ctx context.Context, owner, repo, path string, in, out any) error {
+	return c.send(ctx, owner, repo, http.MethodPost, path, in, out, false)
+}
+
+// send is do and create. repeatable says whether sending the request twice is harmless,
+// which decides whether a 5xx is retried.
+func (c *Client) send(ctx context.Context, owner, repo, method, path string, in, out any, repeatable bool) error {
 	const attempts = 3
 
 	cred := c.creds
@@ -1038,6 +1054,9 @@ func (c *Client) do(ctx context.Context, owner, repo, method, path string, in, o
 
 		var apiErr *APIError
 		if !errors.As(err, &apiErr) || !apiErr.Retryable() || attempt == attempts {
+			return err
+		}
+		if !repeatable && apiErr.Status != http.StatusTooManyRequests {
 			return err
 		}
 
@@ -1117,7 +1136,8 @@ func (e *APIError) Error() string {
 
 // Retryable reports whether trying again could help.
 //
-// 429 is the rate limit and 5xx is Bitbucket having a moment. Everything else is a
+// 429 is the rate limit and 5xx is Bitbucket having a moment. A 5xx is retried only for a
+// request that is safe to send twice; see create. Everything else is a
 // decision — a wrong scope, a missing repository, a malformed body — and repeating
 // it three times just makes three identical refusals.
 func (e *APIError) Retryable() bool {

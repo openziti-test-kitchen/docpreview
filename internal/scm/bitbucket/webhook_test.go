@@ -247,7 +247,7 @@ func TestVerifyWebhookRefusesAnAbsentSourceRepository(t *testing.T) {
 	}
 }
 
-// TestVerifyWebhookMapsEvents covers the table in docs/design/15-bitbucket.md,
+// TestVerifyWebhookMapsEvents covers the event table in docs/design/09-scm.md,
 // including the events that must be ignored rather than treated as failures.
 func TestVerifyWebhookMapsEvents(t *testing.T) {
 	c, _ := newTestClient(t, commitResolver("a4fd6c9db1940992c8af5c48401462100bd7d2f1"))

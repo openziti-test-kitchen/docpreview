@@ -39,7 +39,7 @@
 
 .PARAMETER Prefix
     Set the installation's hostname prefix, before the daemon starts. Two installations sharing one zrok
-    account collide on names unless they differ here — see docs/design/16-exposer-zrok.md.
+    account collide on names unless they differ here — see docs/design/02-exposers.md.
 
 .PARAMETER Oauth
     Gate the dashboard share at the zrok frontend: `google` or `github`. Needs -OauthDomain. Previews are

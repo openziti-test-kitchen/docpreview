@@ -206,8 +206,10 @@ The account is out of reserved names. Run `zrok2 list names`, then close pull re
 `preview.keep_builds` if `exposer.build_shares` is on. The same `409` status also carries "failed profanity or DNS
 check" for a name zrok won't accept. The message tells them apart and the status does not.
 
-**`could not release an exposer name; it stays counted against the account's limit until it is deleted by hand`**
-A teardown could not release a name. The preview is gone and the name is not. Run `zrok2 delete name <name>`.
+**`could not release an exposer name; the hourly name sweep tries again`**
+A teardown could not release a name. The preview is gone and the name is not. The daemon records every name it
+reserves in `nfpreview-names.json` in its zrok environment directory, and an hourly sweep releases the ones no preview
+claims. Nothing to do unless the same name fails on every sweep.
 
 ## Restricting who can see previews
 

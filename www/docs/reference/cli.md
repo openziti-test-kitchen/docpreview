@@ -782,7 +782,8 @@ not a pull request.
 :::note Two things it cannot see
 
 A **leaked reserved name** is what the quota counts, and it is invisible once its share is gone, because the command
-lists shares. Only the `zrok2` exposer can answer at all. The others say so and point at `doctor`.
+lists shares. The daemon's hourly name sweep releases the ones it reserved. Only the `zrok2` exposer can answer at
+all. The others say so and point at `doctor`.
 
 :::
 

@@ -56,7 +56,7 @@ func TestMarkerStyleRenderings(t *testing.T) {
 
 	// A CommonMark link reference definition: `[label]: destination` at the start of
 	// a line. Bitbucket escapes raw HTML, so this is the form that renders to nothing
-	// there — observed on a live Vercel comment, see docs/design/15-bitbucket.md.
+	// there — observed on a live Vercel comment, see docs/design/09-scm.md.
 	got := MarkerFor("abc123", MarkerLinkRef)
 	if want := "[nfpreview]: #abc123"; got != want {
 		t.Errorf("MarkerLinkRef = %q, want %q", got, want)

@@ -513,11 +513,11 @@ pushes.
 zrok2 list names
 ```
 
-Names are released when a preview is torn down. So the usual cause is more open pull requests than the account
-allows, or names left behind by something that could not release them. Look for
-`could not release an exposer name` in the daemon's log.
+Names are released when a preview is torn down, and an hourly sweep releases any name the daemon reserved that no
+preview claims. So the usual cause is more open pull requests than the account allows. Names an older nfpreview left
+behind, and names another tool on the same account reserved, are not swept.
 
-Close some pull requests, or delete the stragglers:
+Close some pull requests, or delete names nothing uses:
 
 ```powershell
 zrok2 delete name <name>

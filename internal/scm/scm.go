@@ -361,7 +361,7 @@ const (
 	// `<!-- vercel-commit-author-required -->` and Bitbucket renders it as
 	// `<p>&lt;!-- … --&gt;</p>` on a public pull request. Their *other* comment
 	// uses a link reference definition and the line vanishes from the rendered
-	// HTML entirely. See docs/design/15-bitbucket.md.
+	// HTML entirely. See docs/design/09-scm.md.
 	MarkerLinkRef
 )
 

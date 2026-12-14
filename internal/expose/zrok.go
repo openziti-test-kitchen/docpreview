@@ -70,6 +70,11 @@ type Zrok struct {
 
 	mu   sync.Mutex
 	live map[string]*zrokShare // keyed by preview id
+
+	// reserving holds each name a Publish has claimed and not yet recorded in live, mapped to the
+	// publication keys that hold the claim and how many publishes of each are running. One
+	// preview can hold a name twice at once: two builds of one commit share a name. See claimName.
+	reserving map[string]map[string]int
 }
 
 type zrokShare struct {
@@ -208,26 +213,11 @@ func (z *Zrok) Publish(ctx context.Context, spec Spec, h http.Handler) (*Publica
 	// have it and should be told so rather than quietly taking it.
 	z.withdraw(spec.Key())
 
-	// A publication of this same preview under this same name is this preview's
-	// earlier build, and the newer build takes the name from it — see
-	// expose.Collides. Collected under the lock and withdrawn after it, because
-	// withdraw takes the lock itself.
-	var superseded []string
-	z.mu.Lock()
-	for id, entry := range z.live {
-		if entry.name != spec.Name || id == spec.Key() {
-			continue
-		}
-		if Collides(id, spec) {
-			z.mu.Unlock()
-			return nil, fmt.Errorf("the name %q is already serving a different preview (%s); "+
-				"two previews render to the same name under this name_template — "+
-				"use \"{{.Repo.Owner}}-{{.Repo.Name}}-{{.Name}}\" to separate them",
-				spec.Name, id)
-		}
-		superseded = append(superseded, id)
+	superseded, release, err := z.claimName(spec)
+	if err != nil {
+		return nil, err
 	}
-	z.mu.Unlock()
+	defer release()
 
 	for _, id := range superseded {
 		z.log.Info("replacing an earlier build's share of this name",
@@ -282,8 +272,13 @@ func (z *Zrok) Publish(ctx context.Context, spec Spec, h http.Handler) (*Publica
 	if err != nil {
 		// A name held by a share we do not know about — left behind by a
 		// previous process that died without cleaning up — is the one failure
-		// worth retrying, because it is self-inflicted and recoverable.
-		if reaped := z.reapName(ctx, spec.Name); reaped {
+		// worth retrying, because it is self-inflicted and recoverable. Not while
+		// another publish or adopt of this preview holds the name: its share may be the
+		// one holding it, created and not yet live.
+		if z.sharedClaim(spec.Name) {
+			z.log.Warn("not reclaiming a zrok name another publication of this preview is publishing",
+				"name", spec.Name, "publication", spec.Key())
+		} else if reaped := z.reapName(ctx, spec.Name); reaped {
 			z.log.Warn("reclaimed orphaned zrok name and retrying", "name", spec.Name)
 			reclaim := spec
 			reclaim.ShareReason = ShareReasonReclaim
@@ -376,6 +371,95 @@ func (z *Zrok) Publish(ctx context.Context, spec Spec, h http.Handler) (*Publica
 		z.withdrawEntry(spec.Key(), entry)
 		return nil
 	}), nil
+}
+
+// claimName refuses spec.Name when a different preview holds it, and otherwise holds it for spec
+// until the release it returns is called.
+//
+// A different preview holds a name when it is live under that name, or when its own Publish
+// has claimed the name and not finished. The second case is why this is a reservation and not
+// only a look at live. Publish registers the name and creates the share outside the lock, and
+// the daemon serializes builds per preview, not per name. Two previews that render to one name
+// would both pass a check of live and both create a share. The loser's create fails, its
+// reapName deletes the winner's share, and the winner reports ready on a deleted share.
+//
+// It also returns the publications of this same preview that hold the name: earlier builds,
+// which the newer build takes the name from (see expose.Collides). Publish withdraws them after
+// this returns, because withdraw takes the lock itself.
+func (z *Zrok) claimName(spec Spec) (superseded []string, release func(), err error) {
+	key := spec.Key()
+	taken := func(holder string) error {
+		return fmt.Errorf("the name %q is already serving a different preview (%s); "+
+			"two previews render to the same name under this name_template — "+
+			"use \"{{.Repo.Owner}}-{{.Repo.Name}}-{{.Name}}\" to separate them",
+			spec.Name, holder)
+	}
+
+	z.mu.Lock()
+	defer z.mu.Unlock()
+	for id, entry := range z.live {
+		if entry.name != spec.Name || id == key {
+			continue
+		}
+		if Collides(id, spec) {
+			return nil, nil, taken(id)
+		}
+		superseded = append(superseded, id)
+	}
+	for holder := range z.reserving[spec.Name] {
+		if Collides(holder, spec) {
+			return nil, nil, taken(holder)
+		}
+	}
+
+	if z.reserving == nil {
+		z.reserving = map[string]map[string]int{}
+	}
+	holders := z.reserving[spec.Name]
+	if holders == nil {
+		holders = map[string]int{}
+		z.reserving[spec.Name] = holders
+	}
+	holders[key]++
+	return superseded, func() {
+		z.mu.Lock()
+		defer z.mu.Unlock()
+		holders := z.reserving[spec.Name]
+		if holders[key]--; holders[key] <= 0 {
+			delete(holders, key)
+		}
+		if len(holders) == 0 {
+			delete(z.reserving, spec.Name)
+		}
+	}, nil
+}
+
+// sharedClaim reports whether more than one publish or adopt holds name's reservation, that is,
+// whether one besides the caller is running. Only the caller's own preview can be the other one;
+// claimName refuses a different preview.
+func (z *Zrok) sharedClaim(name string) bool {
+	z.mu.Lock()
+	defer z.mu.Unlock()
+	n := 0
+	for _, c := range z.reserving[name] {
+		n += c
+	}
+	return n > 1
+}
+
+// nameBusy reports whether a publication in this process serves name or is publishing it.
+func (z *Zrok) nameBusy(name string) bool {
+	z.mu.Lock()
+	defer z.mu.Unlock()
+	if len(z.reserving[name]) > 0 {
+		return true
+	}
+	for _, e := range z.live {
+		if e.name == name {
+			return true
+		}
+	}
+	return false
 }
 
 // reuse points this preview's live share at h, when it has one under the same name and base URL,
@@ -507,23 +591,16 @@ func (z *Zrok) Adopt(ctx context.Context, spec Spec, a Adoptable, h http.Handler
 		return nil, fmt.Errorf("adopting %s: incomplete candidate", spec.Key())
 	}
 
-	// Same guard as Publish, for the same reason: two previews rendering to one name
-	// must be refused rather than resolved, and adoption is not an exception — the
-	// share being adopted holds the name either way. Two builds of one preview under
-	// one name is not that case, and the newer one takes it.
-	var superseded []string
-	z.mu.Lock()
-	for id, entry := range z.live {
-		if entry.name != spec.Name || id == spec.Key() {
-			continue
-		}
-		if Collides(id, spec) {
-			z.mu.Unlock()
-			return nil, fmt.Errorf("the name %q is already serving a different preview (%s)", spec.Name, id)
-		}
-		superseded = append(superseded, id)
+	// Same guard and reservation as Publish, for the same reason: two previews rendering to
+	// one name must be refused rather than resolved, and adoption is not an exception — the
+	// share being adopted holds the name either way. Two builds of one preview under one name
+	// is not that case, and the newer one takes it. The reservation also tells a failed
+	// publish's reapName that this share is about to be served.
+	superseded, release, err := z.claimName(spec)
+	if err != nil {
+		return nil, err
 	}
-	z.mu.Unlock()
+	defer release()
 
 	for _, id := range superseded {
 		z.withdraw(id)
@@ -678,12 +755,7 @@ func (z *Zrok) Reap(ctx context.Context, keep map[string]bool) error {
 		return fmt.Errorf("listing zrok shares: %w", err)
 	}
 
-	z.mu.Lock()
-	liveTokens := make(map[string]bool, len(z.live))
-	for _, entry := range z.live {
-		liveTokens[entry.token] = true
-	}
-	z.mu.Unlock()
+	liveTokens := z.liveTokens()
 
 	if resp.Payload == nil {
 		return nil
@@ -1018,12 +1090,19 @@ func (z *Zrok) ensureName(ctx context.Context, spec Spec) error {
 	// The third state-altering call in a publish, after the name and the listener, and so the
 	// third that a burst of publishes can have refused. Retried on the same schedule: an
 	// unretried one turns a rate limit into a preview with no URL.
+	//
+	// existed and failedBefore decide whether the ledger gets the name; see noteName.
+	existed, failedBefore := false, false
 	err = z.retryTransientTo(ctx, spec.Progress, "register name "+name, func() error {
 		_, attempt := client.Share.CreateShareName(params, z.auth())
 		// An existing name is the success case and must not be retried — asking again would
 		// spend the whole schedule on an answer that is already the one wanted.
 		if isNameAlreadyExists(attempt) {
+			existed = true
 			return nil
+		}
+		if mayHideACreate(attempt) {
+			failedBefore = true
 		}
 		return attempt
 	})
@@ -1031,6 +1110,7 @@ func (z *Zrok) ensureName(ctx context.Context, spec Spec) error {
 	if err != nil {
 		if isNameAlreadyExists(err) {
 			z.log.Debug("zrok name already registered", "name", name, "namespace", z.namespace)
+			z.noteName(name, false)
 			return nil
 		}
 		if isNameQuotaExhausted(err) {
@@ -1044,8 +1124,25 @@ func (z *Zrok) ensureName(ctx context.Context, spec Spec) error {
 		}
 		return fmt.Errorf("registering zrok name %q in namespace %q: %w", name, z.namespace, err)
 	}
+	if existed {
+		z.log.Debug("zrok name already registered", "name", name, "namespace", z.namespace)
+		// An earlier attempt that failed for a reason other than the rate limit may have created
+		// the name before its answer was lost, as a timed-out create can. Then the name may be
+		// ours, and an unrecorded name of ours leaks for good. Recording a stranger's name costs
+		// more only if the sweep later finds it unbound, and that needs a timeout on this exact
+		// call first.
+		z.noteName(name, failedBefore)
+		return nil
+	}
 	z.log.Info("registered zrok name", "name", name, "namespace", z.namespace)
+	z.noteName(name, true)
 	return nil
+}
+
+// mayHideACreate reports whether a failed attempt to register a name may have registered it
+// anyway, its answer lost. A rate limit is refused before the controller acts, so it cannot.
+func mayHideACreate(err error) bool {
+	return err != nil && !RateLimitedZrok(err)
 }
 
 // isNameAlreadyExists recognises the one conflict that means the name is present.
@@ -1155,6 +1252,7 @@ func (z *Zrok) ReleaseName(ctx context.Context, name string) error {
 			// Already deleted, which is what was wanted. Treating it as a failure
 			// would log one on every second teardown.
 			z.log.Debug("zrok name was already gone", "name", name, "namespace", z.namespace)
+			z.forgetName(name)
 			return nil
 		}
 		return fmt.Errorf("de-reserving zrok name %q in namespace %q "+
@@ -1175,17 +1273,32 @@ func (z *Zrok) ReleaseName(ctx context.Context, name string) error {
 		}
 		var gone *share.DeleteShareNameNotFound
 		if errors.As(err, &gone) {
+			z.forgetName(name)
 			return nil
 		}
 		return fmt.Errorf("deleting zrok name %q in namespace %q: %w", name, z.namespace, err)
 	}
 
 	z.log.Info("released zrok name", "name", name, "namespace", z.namespace)
+	z.forgetName(name)
 	return nil
 }
 
+// liveTokens is the set of share tokens this process is serving.
+func (z *Zrok) liveTokens() map[string]bool {
+	z.mu.Lock()
+	defer z.mu.Unlock()
+	tokens := make(map[string]bool, len(z.live))
+	for _, entry := range z.live {
+		tokens[entry.token] = true
+	}
+	return tokens
+}
+
 // reapName deletes any share currently bound to name that this installation stamped or that
-// carries no stamp. It reports whether it deleted anything, so Publish knows a retry is
+// carries no stamp, and that this process is not serving. A share this process is about to
+// serve is not in live yet, so Publish does not call this while another publication holds the
+// name (see sharedClaim). It reports whether it deleted anything, so Publish knows a retry is
 // worthwhile. A share another installation stamped is left alone: the name is theirs.
 func (z *Zrok) reapName(ctx context.Context, name string) bool {
 	client, err := z.root.Client()
@@ -1205,15 +1318,10 @@ func (z *Zrok) reapName(ctx context.Context, name string) bool {
 		return false
 	}
 
+	live := z.liveTokens()
 	deleted := false
 	for _, shr := range resp.Payload.Shares {
-		if shr == nil {
-			continue
-		}
-		if !reclaimable(z.instance, shr.Target) {
-			continue
-		}
-		if !endpointsMatchName(shr.FrontendEndpoints, name) {
+		if shr == nil || !reapNameTarget(z.instance, name, live, shr.ShareToken, shr.Target, shr.FrontendEndpoints) {
 			continue
 		}
 		if err := sdk.DeleteShare(z.root, &sdk.Share{Token: shr.ShareToken}); err == nil {
@@ -1221,6 +1329,14 @@ func (z *Zrok) reapName(ctx context.Context, name string) bool {
 		}
 	}
 	return deleted
+}
+
+// reapNameTarget is reapName's decision for one listed share: it is bound to name, it is this
+// installation's or unstamped, and this process is not serving it. The last test matters
+// because a share this process serves is a live preview, never an orphan, even when a failed
+// create sent reapName looking for one.
+func reapNameTarget(mine, name string, live map[string]bool, token, target string, endpoints []string) bool {
+	return !live[token] && reclaimable(mine, target) && endpointsMatchName(endpoints, name)
 }
 
 // endpointsMatchName reports whether any frontend endpoint is hosted at the

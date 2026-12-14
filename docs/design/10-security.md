@@ -67,11 +67,10 @@ Covered in [05-secrets.md](05-secrets.md). The short form:
 - Git output is scrubbed by a *second* scrubber, because an installation token is minted per clone and the
   value-based redactor has never seen it (`internal/pipeline/clone.go:138`).
 
-The last of those is the one with a worked failure behind it. `scrubLine` bounds the authority at the first `/`,
-`?`, `#` or whitespace after `://` and takes the **last** `@` inside it — RFC 3986's definition of userinfo
-(`internal/pipeline/clone.go:161`). It used to take the first, which meant a username containing an `@` (a
-Bitbucket credential is an email address) got redacted while the token after it was emitted verbatim into the log
-and from there into the pull request comment. If you touch this function, the property to preserve is that the
+`scrubLine` bounds the authority at the first `/`, `?`, `#` or whitespace after `://` and takes the **last** `@`
+inside it, RFC 3986's definition of userinfo (`internal/pipeline/clone.go`). Taking the first `@` would redact a
+username containing an `@` (a Bitbucket credential is an email address) and emit the token after it verbatim into
+the log, and from there into the pull request comment. If you touch this function, the property to preserve is that the
 token is absent from the output, which is what `internal/pipeline/clone_test.go` asserts — not that the output
 matches an expected string.
 
