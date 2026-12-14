@@ -28,7 +28,7 @@ Retract(ctx, pr) error
 ```
 
 Implementations: `scm/github`, `scm/local` (bare repos plus a `post-receive` hook, for running the whole loop
-with no network), and a stub for Bitbucket that returns 501.
+with no network), and `scm/bitbucket` for Bitbucket Cloud.
 
 `Publish` takes a `Report`, not a string. The client renders it. That is what keeps the comment format identical
 across platforms and keeps `daemon` from knowing Markdown.

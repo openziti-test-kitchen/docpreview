@@ -408,11 +408,8 @@ type shareRequest struct {
 	// EnvZID is the ziti identity of the enrolled agent that will host this share
 	// — the agent that dials `Target`. Required by the API.
 	//
-	// THERE IS NO CONFIG FIELD FOR IT, so it is always empty and every publish
-	// will be refused. This is the one thing standing between this exposer and a
-	// first successful publish, and it cannot be fixed from inside this file:
-	// FrontdoorConfig needs an `env_z_id` setting, and Validate warns about the
-	// gap once per boot until it exists. See docs/design/17-exposer-frontdoor.md.
+	// Set from exposer.frontdoor.env_z_id. While that is empty every publish is
+	// refused, and Validate warns once per boot. See docs/design/17-exposer-frontdoor.md.
 	EnvZID string `json:"envZId,omitempty"`
 
 	// FrontendIDs names the frontends that will serve this share, by ID — values

@@ -33,15 +33,10 @@ const sidebars: SidebarsConfig = {
     'container',
 
     section('PLANS'),
-    'github-setup-state',
-    'github-roadmap',
     'github-testing',
     'production-deployment',
-    'bitbucket',
-    'exposer-zrok',
     'exposer-frontdoor',
     'exposer-ziti',
-    'zrok-namespacing',
     'multi-exposer',
     'identity-aware-previews',
 

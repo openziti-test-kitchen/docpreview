@@ -66,11 +66,10 @@ five seconds would make the recommended configuration the one that does not work
 
 `nfpreview vault rekey` re-encrypts the vault under a new key and keeps every secret.
 
-Before it existed, the master key was the one credential in the system that could not be changed. Rotating it
-meant re-storing each secret by hand, which requires still holding every plaintext — and not holding them is what
-the vault is for. So a key typed during a hurried first setup was permanent in practice, and a key that cannot be
-changed is one nobody admits is too weak. The four-character passphrase on the first production installation is
-the worked example.
+Without it, the master key would be the one credential in the system that cannot be changed. Rotating it would mean
+re-storing each secret by hand, which requires still holding every plaintext, and not holding them is what the vault
+is for. A key typed during a hurried first setup would be permanent in practice, and a key that cannot be changed is
+one nobody admits is too weak.
 
 Four steps, and the order is the whole design:
 

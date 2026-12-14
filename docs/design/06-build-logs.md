@@ -55,15 +55,12 @@ const maxLineLength  = 64 * 1024
 const readBufferSize = maxLineLength + 4096
 ```
 
-They differ on purpose. The producer and consumer were originally given the *same* constant with opposite
-semantics — "flush once at least this much" on one side, "reject anything longer than this" on the other. Every
-overlong line written was one byte too long to read back, so a single unterminated 64 KiB line made
-`bufio.Scanner` return `ErrTooLong` and `Tail` discard **the entire log**.
+They differ on purpose. The producer reads its constant as "flush once at least this much" and the consumer reads
+its own as "reject anything longer than this". With one shared constant, every overlong line written would be one
+byte too long to read back, so a single unterminated 64 KiB line would make `bufio.Scanner` return `ErrTooLong` and
+`Tail` discard **the entire log**.
 
 **Any constant shared between a writer and a reader needs slack on the reading side.**
-
-The test that missed this only `stat`'d the file. A test that asserts a file is non-empty asserts nothing about
-whether it can be read.
 
 ### Subscribe
 
@@ -71,12 +68,8 @@ whether it can be read.
 func (w *Writer) Subscribe(buffer, replay int) (<-chan string, func())
 ```
 
-Replay and registration happen **under one lock**. An earlier version replayed, then registered, and the comment
-above it claimed "at worst a line is delivered twice" while the code produced a *gap* — lines emitted between
-the two steps were lost.
-
-This was the third instance in one session of a comment stating the correct invariant above code doing the
-opposite. Treat a confident comment next to concurrency code as a claim to verify, not a fact.
+Replay and registration happen **under one lock**. Replaying and then registering would produce a *gap*: lines
+emitted between the two steps would be lost.
 
 The race test was proved to have teeth by reintroducing the bug: it failed at attempt 3 of 25.
 
@@ -118,7 +111,7 @@ Two streams, both in `internal/daemon/stream.go`.
 | `GET /events` | `status` events — the whole `Status` payload |
 | `GET /logs/{preview}/stream` | `start`, `line`, `done` |
 
-SSE rather than polling: the dashboard used to poll every second from every open tab.
+SSE rather than polling, so open tabs do not each poll every second.
 
 ### Framing, and the carriage-return injection
 

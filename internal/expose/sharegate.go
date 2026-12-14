@@ -400,11 +400,15 @@ func (g *ShareGate) update(fn func(*shareGateState)) error {
 	return os.Rename(tmp, path)
 }
 
-// lock takes the cross-process lock: a file created exclusively, removed on unlock. One left
-// behind by a killed process is taken over after half a minute, which is far longer than any
-// holder keeps it — the lock covers a file read and a write, never a network call.
 func (g *ShareGate) lock() (func(), error) {
-	path := filepath.Join(g.dir, shareGateStateFile+".lock")
+	return lockFile(filepath.Join(g.dir, shareGateStateFile+".lock"), "the zrok share gate")
+}
+
+// lockFile takes a cross-process lock: a file created exclusively, removed on unlock. One left
+// behind by a killed process is taken over after half a minute, which is far longer than any
+// holder keeps it. The lock covers a file read and a write, never a network call. what names
+// the lock in the error when it stays held.
+func lockFile(path, what string) (func(), error) {
 	deadline := time.Now().Add(10 * time.Second)
 	for {
 		f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
@@ -420,7 +424,7 @@ func (g *ShareGate) lock() (func(), error) {
 			continue
 		}
 		if time.Now().After(deadline) {
-			return nil, fmt.Errorf("the zrok share gate lock %s is held", path)
+			return nil, fmt.Errorf("the lock on %s, %s, is held", what, path)
 		}
 		time.Sleep(20 * time.Millisecond)
 	}

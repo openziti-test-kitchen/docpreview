@@ -1185,8 +1185,11 @@ func (d *Daemon) restoreBuildShares(ctx context.Context, p store.Preview) int {
 	// ten to fifteen seconds per publish that is minutes for a single pull request, during
 	// which no build can start.
 	//
-	// Each build publishes under its own name (the branch name plus its short sha), so
-	// nothing here contends with anything else. Both maps written below are behind d.mu.
+	// Each build publishes under its own name (the branch name plus its short sha), except two
+	// builds of one commit, which share it. Those two race here: one share is created and the
+	// other publish fails, which costs that build its URL; a build share is best effort. The
+	// failed one does not reclaim the name while the other still holds it (Zrok.sharedClaim),
+	// so it cannot delete the winner's share. Both maps written below are behind d.mu.
 	var (
 		wg  sync.WaitGroup
 		mu  sync.Mutex
@@ -2388,9 +2391,8 @@ func (d *Daemon) teardown(ctx context.Context, pr model.PullRequest, previewID s
 // # Why this cannot fail a teardown
 //
 // The pull request is gone. What an error leaves behind is one name against a quota,
-// which is worth a warning naming the name so it can be deleted by hand — and not
-// worth aborting the teardown for, which would strand the artifacts, the workspace,
-// the cache and the comment as well.
+// which the hourly name sweep retries. Aborting the teardown would strand the
+// artifacts, the workspace, the cache and the comment as well.
 func (d *Daemon) releaseNames(ctx context.Context, previewID string,
 	pub *expose.Publication, buildPubs []*expose.Publication,
 ) {
@@ -2430,10 +2432,25 @@ func (d *Daemon) releaseNames(ctx context.Context, previewID string,
 
 	for name := range names {
 		if err := releaser.ReleaseName(ctx, name); err != nil {
-			d.log.Warn("could not release an exposer name; it stays counted against "+
-				"the account's limit until it is deleted by hand",
+			d.log.Warn("could not release an exposer name; the hourly name sweep tries again",
 				"preview", previewID, "name", name, "error", err)
 		}
+	}
+}
+
+// sweepNames releases every exposer name this installation reserved that claimed does not hold.
+// claimed must come from a complete read of the rows, or the sweep releases names live previews hold.
+func (d *Daemon) sweepNames(ctx context.Context, claimed map[string]bool) {
+	sweeper, ok := d.exposer.(expose.NameSweeper)
+	if !ok {
+		return
+	}
+	released, err := sweeper.SweepNames(ctx, claimed)
+	if len(released) > 0 {
+		d.log.Info("released exposer names nothing claimed", "names", released)
+	}
+	if err != nil {
+		d.log.Warn("sweeping exposer names; the rest are tried again next hour", "error", err)
 	}
 }
 
@@ -3656,9 +3673,11 @@ func (d *Daemon) reaper(ctx context.Context) {
 		// an orphan — so this sweep would delete each one minutes after it was
 		// published, and the dashboard would offer URLs that had already gone.
 		keep := map[string]bool{}
+		claimed := map[string]bool{}
 		if all, err := d.store.ListPreviews(ctx); err == nil {
 			for _, p := range all {
 				keep[p.PreviewID] = true
+				claimed[p.Name] = true
 
 				// Only builds that recorded a share. A build row with no URL never
 				// had one, and adding its key would keep nothing while making the
@@ -3675,6 +3694,7 @@ func (d *Daemon) reaper(ctx context.Context) {
 				for _, b := range builds {
 					if b.URL != "" {
 						keep[buildKey(p.PreviewID, b.BuildID)] = true
+						claimed[b.Name] = true
 					}
 				}
 			}
@@ -3682,6 +3702,7 @@ func (d *Daemon) reaper(ctx context.Context) {
 				if err := d.exposer.Reap(ctx, keep); err != nil {
 					d.log.Warn("reaping shares", "error", err)
 				}
+				d.sweepNames(ctx, claimed)
 			}
 		}
 

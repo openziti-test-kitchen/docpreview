@@ -13,11 +13,11 @@ so the comment showed that person's avatar.
 
 ### The App
 
-On 2026-11-05 the test App was **transferred** to the NetFoundry organization and renamed `netfoundry-preview`. A
-transfer rather than a new App keeps the App ID, the private key, the webhook secret and every installation, so
-nfpreview needs no config change: it reads only the App ID, and the name is only logged. A new App would also
-have stranded the comments already on open pull requests, because one App cannot edit another App's comments, so
-each open pull request would have gained a second one.
+On 2026-11-05 the test App (App ID `4420399`) was **transferred** to the NetFoundry organization and renamed
+`netfoundry-preview`. A transfer rather than a new App keeps the App ID, the private key, the webhook secret and every
+installation, so nfpreview needs no config change: it reads only the App ID, and the name is only logged. A new App
+would also have stranded the comments already on open pull requests, because one App cannot edit another App's
+comments, so each open pull request would have gained a second one.
 
 To transfer an App: the App's settings → **Advanced** → **Transfer ownership**. An owner of the receiving
 organization has to accept it. Then rename it under **General**.
@@ -73,7 +73,7 @@ somebody else's mark on the avatar makes it look like a zrok product.
 | The pull request comment | Avatar and name, from the App |
 | The **Checks** tab | The check run is named by the App too |
 | The install screen | Name, description, homepage — the trust moment |
-| The preview URL | `nfpreview.shares.zrok.io` today. An owned subdomain is a zrok account-level setting; see `docs/design/19-zrok-namespacing.md` |
+| The preview URL | `nfpreview.shares.zrok.io` today. An owned subdomain is a zrok account-level setting; see "What the controller does with a name" in `docs/design/02-exposers.md` |
 | The dashboard | Whatever the operator sees, which nobody outside the team does |
 
 ### Bitbucket has no App, and the token's name is the author

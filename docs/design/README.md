@@ -17,7 +17,7 @@ break if I change this". Where the two overlap, `www/` is the contract and this 
 | [06-build-logs.md](06-build-logs.md) | Capture, line buffering, fan-out, server-sent events |
 | [07-dashboard.md](07-dashboard.md) | The operator UI: what it shows, and the rules it renders under |
 | [08-storage.md](08-storage.md) | The sqlite schema, the job queue, recovery |
-| [09-scm.md](09-scm.md) | Webhooks, the single-comment protocol, the local simulator |
+| [09-scm.md](09-scm.md) | Webhooks, the single-comment protocol, the local simulator, Bitbucket, what GitHub support does not do yet |
 | [10-security.md](10-security.md) | The trust boundaries, and what is deliberately not defended |
 | [20-container.md](20-container.md) | The image and compose file: the host socket over docker-in-docker, and the path rule that breaks builds |
 
@@ -31,15 +31,10 @@ that now describes it, and deleted.
 
 | Document | Covers |
 |---|---|
-| [11-github-setup-state.md](11-github-setup-state.md) | The GitHub App exercise. The smoke test has passed; what is left is the App's identity, and this should go |
-| [12-github-roadmap.md](12-github-roadmap.md) | What GitHub support is missing: auth and rate-limit failure modes, forks, uninstall, opt-in |
 | [13-github-testing.md](13-github-testing.md) | Testing GitHub without GitHub: a fake API, the supersede timing test, the restart gap |
 | [14-production-deployment.md](14-production-deployment.md) | Running the daemon as a service, backups, observability, and the five things blocking real HA |
-| [15-bitbucket.md](15-bitbucket.md) | Adding Bitbucket Cloud, and what to share out of the github package before copying it |
-| [16-exposer-zrok.md](16-exposer-zrok.md) | zrok2 in production: names, namespaces, the reap footgun, access grants |
-| [17-exposer-frontdoor.md](17-exposer-frontdoor.md) | Frontdoor in production: the bound port, tenant-wide reaping, authorization |
+| [17-exposer-frontdoor.md](17-exposer-frontdoor.md) | Frontdoor, never run against a live tenant: what is built, where ownership can live, authorization, and the order to finish it |
 | [18-exposer-ziti.md](18-exposer-ziti.md) | Plain OpenZiti, and the per-preview authorization question that gates it |
-| [19-zrok-namespacing.md](19-zrok-namespacing.md) | Deleting a leaked zrok name, what the account limits count, and why an owned subdomain is admin-only |
 | [21-multi-exposer.md](21-multi-exposer.md) | Several exposers at once and one per project: the publications table, and the per-exposer reap that must not delete the others' shares |
 | [22-identity-aware-previews.md](22-identity-aware-previews.md) | Using the overlay's dialing identity: "seen by" in the comment, previews only the pull request's people can open, a real domain |
 
