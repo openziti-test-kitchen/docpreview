@@ -206,6 +206,16 @@ The account is out of reserved names. Run `zrok2 list names`, then close pull re
 `preview.keep_builds` if `exposer.build_shares` is on. The same `409` status also carries "failed profanity or DNS
 check" for a name zrok won't accept. The message tells them apart and the status does not.
 
+**A preview URL ends in six hex characters where the branch had a word**
+zrok runs every name through a profanity filter that matches inside words, so a branch such as `fix-assets` is
+refused for containing "ass". The daemon checks each name with the same filter before it registers it. When the
+filter matches, it drops words from the end of the name until the rest passes, then adds a hash of the original:
+`docs-fix-assets` becomes `docs-fix-<hash>`. The replacement is the same on every build, so the URL stays stable.
+
+**`zrok refused a name that passed nfpreview's copy of its name filter`**
+The controller's filter differs from the copy built into nfpreview, or the name is not a valid DNS label. The build
+succeeds and the publish fails. Report it with the name from the log line.
+
 **`could not release an exposer name; the hourly name sweep tries again`**
 A teardown could not release a name. The preview is gone and the name is not. The daemon records every name it
 reserves in `nfpreview-names.json` in its zrok environment directory, and an hourly sweep releases the ones no preview

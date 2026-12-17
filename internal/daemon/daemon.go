@@ -2666,6 +2666,10 @@ func (d *Daemon) runPipeline(
 	// reopen one here: a second Begin for the same build would overwrite the log that already
 	// holds the reason.
 	logClosed := false
+	// built means the build itself succeeded, so a later failure is one of publishing. out carries
+	// a duration only on success, and a publish refused after a good build left it zero, so the
+	// log said "did not start" under a finished build.
+	built := false
 
 	defer func() {
 		if errors.Is(errOut, errSuperseded) {
@@ -2692,7 +2696,7 @@ func (d *Daemon) runPipeline(
 			// not get as far as producing anything to publish, and saying otherwise sends
 			// somebody looking at the exposer for a fault in the clone.
 			what := "$ this build did not start"
-			if decisionOut.Build && out.Duration > 0 {
+			if decisionOut.Build && (built || out.Duration > 0) {
 				what = "$ this build did not publish"
 			}
 			fmt.Fprintf(logw, "\n%s\n%s\n", what, d.scrub(firstLine(errOut.Error())))
@@ -2888,6 +2892,7 @@ func (d *Daemon) runPipeline(
 		PreviewID: pr.PreviewID(), BuildID: buildID, PR: pr, Commit: pr.HeadSHA,
 		State: string(scm.StateReady), StartedAt: startedAt, FinishedAt: time.Now(),
 	})
+	built = true
 
 	// --- Commit phase ------------------------------------------------------
 	//
@@ -3014,7 +3019,7 @@ func (d *Daemon) runPipeline(
 		d.saveBuild(store.Build{
 			PreviewID: pr.PreviewID(), BuildID: buildID, PR: pr, Commit: pr.HeadSHA,
 			State: string(scm.StateReady), StartedAt: startedAt, FinishedAt: time.Now(),
-			Name: name + "-" + model.ShortSHA(pr.HeadSHA), URL: buildURL,
+			Name: d.buildShareName(name, pr.HeadSHA), URL: buildURL,
 		})
 	}
 
@@ -3062,7 +3067,7 @@ func (d *Daemon) publishBuildShare(
 	// Derived from the branch name rather than rendered from the template again,
 	// so a name_template that separates repositories keeps doing so here, and the
 	// two names sort next to each other in any list of shares.
-	name := branchName + "-" + model.ShortSHA(pr.HeadSHA)
+	name := d.buildShareName(branchName, pr.HeadSHA)
 
 	say("publishing a URL for this commit as %s", name)
 	pub, err := d.exposer.Publish(ctx, expose.Spec{
@@ -3397,8 +3402,28 @@ func (d *Daemon) previewName(pr model.PullRequest) (string, error) {
 	case "ziti":
 		return expose.RenderName(d.cfg.Exposer.Ziti.NameTemplate, pr, p)
 	default:
-		return expose.RenderName(d.cfg.Exposer.Zrok.NameTemplate, pr, p)
+		name, err := expose.RenderName(d.cfg.Exposer.Zrok.NameTemplate, pr, p)
+		if err != nil {
+			return "", err
+		}
+		return d.exposerName(name), nil
 	}
+}
+
+// exposerName returns name as the active exposer will accept it. Only zrok refuses names for
+// their spelling; see expose.ZrokAcceptableName.
+func (d *Daemon) exposerName(name string) string {
+	if d.cfg.Exposer.Kind != "zrok2" {
+		return name
+	}
+	return expose.ZrokAcceptableName(name)
+}
+
+// buildShareName is the name of the share pinned to one commit, derived from the branch share's
+// name so the two sort together. Checked again because the commit can complete a word the
+// branch name only started.
+func (d *Daemon) buildShareName(branchName, sha string) string {
+	return d.exposerName(branchName + "-" + model.ShortSHA(sha))
 }
 
 // report publishes a status to the pull request, logging rather than
