@@ -4,6 +4,7 @@ go 1.26
 
 require (
 	filippo.io/age v1.3.1
+	github.com/TwiN/go-away v1.8.0
 	github.com/bmatcuk/doublestar/v4 v4.10.0
 	github.com/go-openapi/runtime v0.32.3
 	github.com/golang-jwt/jwt/v5 v5.3.1

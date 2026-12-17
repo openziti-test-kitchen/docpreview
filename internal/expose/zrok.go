@@ -1122,6 +1122,12 @@ func (z *Zrok) ensureName(ctx context.Context, spec Spec) error {
 				"name", name, "namespace", z.namespace)
 			return fmt.Errorf("registering zrok name %q: %w", name, ErrNameQuota)
 		}
+		if isNameRefused(err) {
+			// ZrokAcceptableName applies the controller's own filter first, so this is a
+			// controller whose filter has drifted from the one nfpreview builds with.
+			z.log.Error("zrok refused a name that passed nfpreview's copy of its name filter",
+				"name", name, "namespace", z.namespace)
+		}
 		return fmt.Errorf("registering zrok name %q in namespace %q: %w", name, z.namespace, err)
 	}
 	if existed {
@@ -1195,6 +1201,14 @@ var ErrNameQuota = errors.New(
 func isNameQuotaExhausted(err error) bool {
 	var conflict *share.CreateShareNameConflict
 	return errors.As(err, &conflict) && strings.Contains(string(conflict.Payload), "names limit reached")
+}
+
+// isNameRefused recognises the 409 for a name the controller will not register at all: one that
+// fails its profanity filter or is not a DNS label. Matched on payload text, as
+// isNameQuotaExhausted is.
+func isNameRefused(err error) bool {
+	var conflict *share.CreateShareNameConflict
+	return errors.As(err, &conflict) && strings.Contains(string(conflict.Payload), "failed profanity or DNS check")
 }
 
 // ReleaseName gives up a reserved name, the other half of ensureName. Skipping it
