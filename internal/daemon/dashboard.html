@@ -1495,6 +1495,7 @@ h2.pedit-title {
     width: 2.25rem; height: 2.25rem;
     top: 0.4rem; right: 0.4rem;
   }
+  .termwrap .copy.popout { right: 2.9rem }
   .termwrap .copy svg { width: 1.1rem; height: 1.1rem }
 
   /* Selects take the row; the buttons share the next one. */
@@ -1683,8 +1684,14 @@ pre.term {
   border-radius: 8px;
   height: 15rem; overflow: auto;
   white-space: pre-wrap; word-break: break-word;
+  /* Drag the bottom-right corner to make the pane any height. Expand is the one-click
+     version; this is for the reader who wants something between the two. */
+  resize: vertical; min-height: 6rem;
 }
-pre.term.tall { height: 34rem }
+/* Expand fills the window rather than a fixed 34rem, which on a large screen was barely
+   taller than the pane it replaced. The 14rem is the row, the build pickers and the
+   buttons under the pane, so they stay on screen with it. */
+pre.term.tall { height: calc(100vh - 14rem); height: calc(100dvh - 14rem); min-height: 20rem }
 
 /* A pane with nothing to show does not get a 15rem black rectangle.
 
@@ -1729,6 +1736,8 @@ pre.term.empty .why { display: block; color: var(--muted); font-size: 0.8rem; ma
 .termwrap:hover .copy,
 .termwrap:focus-within .copy { opacity: 1; pointer-events: auto }
 .termwrap .copy:hover { border-color: var(--ink) }
+/* Pop out sits left of copy and shares its look and its hover rule. */
+.termwrap .copy.popout { right: 3.6rem }
 pre.term .cmd { color: #9fd2ff }
 pre.term .err { color: #ff9a8c }
 pre.term .mask { color: var(--warning); font-weight: 700 }
@@ -1785,6 +1794,34 @@ pre.term .lts:hover { color: #b9c2cf }
   to   { box-shadow: inset 0 0 0 2px transparent }
 }
 .item.flash { animation: flash 0.6s ease-out }
+
+/* ── Log view ─────────────────────────────────────────────────────────────
+
+   `#preview=<id>&view=logs`, the link in a pull request comment. Whoever follows it came
+   for one build's log, so the page is that log: no top bar, no activity rail, no other
+   projects, and the pane takes the rest of the window. "Full dashboard" puts the page
+   back without a reload.
+
+   Hidden by CSS rather than filtered out of the render, so the list, the feed and the
+   stream work exactly as they do on the full page and leaving the view loses nothing.
+   If the open row is closed, every row shows again: a log view with no log in it would
+   be a blank page. */
+.logview-bar { display: none }
+body.logview .logview-bar {
+  display: flex; align-items: center; gap: 0.75rem; margin-bottom: 0.75rem;
+}
+body.logview .topbar,
+body.logview .rail,
+body.logview #list-heading,
+body.logview .list:has(.item.open) .item:not(.open),
+body.logview [data-role="tall"],
+body.logview [data-role="max"],
+body.logview [data-role="popout"] { display: none }
+body.logview .wrap { max-width: none; grid-template-columns: minmax(0, 1fr) }
+body.logview pre.term,
+body.logview pre.term.tall {
+  height: calc(100vh - 13rem); height: calc(100dvh - 13rem); min-height: 15rem;
+}
 /* An animation is the whole mechanism here, so with motion suppressed the feedback
    has to be something static that still ends — a border that never clears would
    leave the row looking permanently selected. */
@@ -2053,6 +2090,9 @@ footer {
 
 <div class="wrap">
   <div>
+    <div class="logview-bar">
+      <a class="btn" id="logview-exit" href="/">← Full dashboard</a>
+    </div>
     <h2 id="list-heading">Previews</h2>
     <div class="list" id="list"></div>
   </div>
@@ -2321,6 +2361,14 @@ const ICON_COPY =
         stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
      <rect x="9" y="9" width="11" height="11" rx="2"></rect>
      <path d="M6 15H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v1"></path>
+   </svg>`;
+
+const ICON_POPOUT =
+  `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+        stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+     <path d="M14 3h7v7"></path>
+     <path d="M21 3l-9 9"></path>
+     <path d="M19 14v5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h5"></path>
    </svg>`;
 
 const ICON_CHECK =
@@ -2878,6 +2926,8 @@ function updateBody(item, g) {
       </div>
       <div class="logstate"></div>
       <div class="termwrap">
+        <button class="copy popout" data-role="popout" type="button"
+                title="Open this log in its own window" aria-label="Open this log in its own window"></button>
         <button class="copy" data-role="copy" type="button"
                 title="Copy the whole log" aria-label="Copy the whole log"></button>
         <pre class="term"></pre>
@@ -2885,6 +2935,7 @@ function updateBody(item, g) {
       <div class="logfoot">
         <button class="btn" data-role="follow" aria-pressed="true">Following</button>
         <button class="btn" data-role="tall" aria-pressed="false">Expand</button>
+        <button class="btn" data-role="max" title="Show only this log, full window (Esc to leave)">Maximize</button>
         <span class="grow"></span>
         <!-- Only while something is running. A permanently greyed Cancel is furniture,
              and one next to Download on a finished build is a misclick waiting to
@@ -2905,6 +2956,16 @@ function updateBody(item, g) {
 
     const copyBtn = body.querySelector('[data-role="copy"]');
     copyBtn.innerHTML = ICON_COPY;
+
+    // One window per preview: popping the same log out again reuses its window.
+    const popBtn = body.querySelector('[data-role="popout"]');
+    popBtn.innerHTML = ICON_POPOUT;
+    popBtn.onclick = () => {
+      const id = ui.pick[g.name];
+      if (!id) return;
+      const url = `${location.pathname}${location.search}#preview=${id}&view=logs`;
+      window.open(url, `nfplog-${id}`, "popup,width=1100,height=800");
+    };
 
     // Copies the log's text, not its HTML. The pane renders spans for command
     // lines, errors and redaction masks, so innerHTML would paste markup and
@@ -2938,6 +2999,7 @@ function updateBody(item, g) {
 
     body.querySelector('[data-role="follow"]').onclick = () => setFollow(!ui.follow);
     body.querySelector('[data-role="tall"]').onclick = () => setTall(!ui.tall);
+    body.querySelector('[data-role="max"]').onclick = () => setLogView(true, ui.pick[g.name]);
     const pick = body.querySelector('[data-role="pick"]');
     pick.onchange = e => {
       ui.pick[g.name] = e.target.value;
@@ -9229,19 +9291,59 @@ function showStarting(starting, startup) {
 // Once, and only after the first status arrives, because reveal() needs the preview to
 // exist in ui.previews — and not again afterwards, or every status event would drag the
 // page back to wherever the link pointed while somebody was reading something else.
+//
+// `&view=logs` adds the log view: the page shrinks to that one log. It is applied as the
+// script loads, before any status arrives, so the reader never sees the full dashboard
+// flash up and collapse.
 let fragmentDone = false;
+function fragmentParams() {
+  const f = new URLSearchParams(location.hash.slice(1));
+  const id = f.get("preview") || "";
+  return {id: /^[A-Za-z0-9]+$/.test(id) ? id : "", logs: f.get("view") === "logs"};
+}
 function openFromFragment() {
   if (fragmentDone) return;
-  const m = location.hash.match(/^#preview=([A-Za-z0-9]+)$/);
-  if (!m) {
+  const {id} = fragmentParams();
+  if (!id) {
     fragmentDone = true;
     return;
   }
-  const p = ui.previews.find(x => x.preview_id === m[1]);
+  const p = ui.previews.find(x => x.preview_id === id);
   if (!p) return; // Not here yet, or gone. Try again on the next status.
   fragmentDone = true;
-  reveal(m[1], p.commit, null, p.state);
+  reveal(id, p.commit, null, p.state);
 }
+
+{
+  const {id, logs} = fragmentParams();
+  if (id && logs) document.body.classList.add("logview");
+}
+
+// setLogView enters or leaves the log view, and writes the address to match, so the page
+// can be bookmarked or shared in either state. Maximize enters it from the full dashboard;
+// "Full dashboard" and Esc leave it. Leaving keeps `#preview=<id>`, so a reload lands on
+// the same row in the full dashboard rather than back in the log view.
+function setLogView(on, id) {
+  document.body.classList.toggle("logview", on);
+  const hash = id ? `#preview=${id}${on ? "&view=logs" : ""}` : "";
+  history.replaceState(null, "", location.pathname + location.search + hash);
+  if (on) {
+    window.scrollTo(0, 0);
+    return;
+  }
+  const item = document.querySelector(".item.open");
+  if (item) item.scrollIntoView({block: "nearest"});
+}
+
+document.getElementById("logview-exit").onclick = e => {
+  e.preventDefault();
+  setLogView(false, fragmentParams().id);
+};
+
+document.addEventListener("keydown", e => {
+  if (e.key !== "Escape" || !document.body.classList.contains("logview")) return;
+  setLogView(false, fragmentParams().id);
+});
 
 /* The switcher's own events.
 
