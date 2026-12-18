@@ -3495,7 +3495,8 @@ func (d *Daemon) announce(r scm.Report) {
 			r.DashboardURL = base + "/"
 		}
 		if r.DetailURL == "" && (r.State == scm.StateFailed || r.State == scm.StateBuilding) {
-			r.DetailURL = fmt.Sprintf("%s/#preview=%s", base, r.PreviewID)
+			// view=logs opens the page as that one log, with a link back to the full dashboard.
+			r.DetailURL = fmt.Sprintf("%s/#preview=%s&view=logs", base, r.PreviewID)
 		}
 	}
 
