@@ -299,6 +299,7 @@ func CacheVolumesFor(scope string) []string {
 		CacheVolume(scope, "npm"),
 		CacheVolume(scope, "yarn"),
 		CacheVolume(scope, "pnpm"),
+		CacheVolume(scope, "build"),
 	}
 }
 

@@ -688,6 +688,11 @@ func (b *Builder) createArgs(
 		args = append(args, "--memory", b.defaults.Memory)
 	}
 	args = append(args, caches...)
+	buildCache, err := buildCacheMount(pr)
+	if err != nil {
+		return nil, err
+	}
+	args = append(args, buildCache...)
 	// After the caches, so a repository that names one of these variables in its
 	// own config wins — which is the general rule for build env here, and the
 	// escape hatch if a manager needs a cache somewhere else.
@@ -698,7 +703,11 @@ func (b *Builder) createArgs(
 	// no way to express a value containing a newline.
 	args = append(args, envArgs...)
 	uid, gid := os.Getuid(), os.Getgid()
-	run := asUser(installCommand(buildDir)+" && "+cfg.Build.Command, containerDir, uid, gid)
+	cmd := installCommand(buildDir) + " && " + buildCacheRestore(containerDir) + " && " + cfg.Build.Command
+	if pr.IsBranch() {
+		cmd += " && " + buildCacheSave(containerDir)
+	}
+	run := asUser(cmd, containerDir, uid, gid)
 	return append(args, image, "sh", "-lc", buildScript(run, reownCommand(containerDir, uid, gid))), nil
 }
 
@@ -755,6 +764,8 @@ func asUser(cmd, containerDir string, uid, gid int) string {
 		`[ -n "$NAME" ] || { NAME=nfpreview; echo "nfpreview:x:$U:$G:nfpreview:$HM:/bin/sh" >> /etc/passwd; }`,
 		`mkdir -p "$HM" && chown "$U:$G" "$HM"`,
 		"chown \"$U:$G\" " + modules + " 2>/dev/null",
+		// Only where it is writable: a pull request mounts the build cache read-only.
+		`[ -w ` + buildCacheDir + ` ] && [ -n "$(find ` + buildCacheDir + ` -maxdepth 2 ! -user "$U" -print -quit 2>/dev/null)" ] && chown -R "$U:$G" ` + buildCacheDir,
 		`for d in /cache/*; do [ -d "$d" ] && [ -n "$(find "$d" -maxdepth 2 ! -user "$U" -print -quit 2>/dev/null)" ] && chown -R "$U:$G" "$d"; done`,
 		`if ! command -v sudo >/dev/null 2>&1 && ! [ -u "$(command -v su)" ] && command -v apk >/dev/null 2>&1; then apk add -q --no-cache sudo >/dev/null 2>&1; fi`,
 		`if command -v sudo >/dev/null 2>&1; then mkdir -p /etc/sudoers.d && echo "$NAME ALL=(ALL) NOPASSWD: ALL" > /etc/sudoers.d/nfpreview && chmod 0440 /etc/sudoers.d/nfpreview; ` +
