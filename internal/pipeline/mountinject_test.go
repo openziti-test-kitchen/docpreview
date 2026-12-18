@@ -152,6 +152,11 @@ func TestCreateArgsMountsHaveOnlyTheIntendedFields(t *testing.T) {
 				}
 				switch key {
 				case "type", "source", "target":
+				case "readonly":
+					// A pull request's build cache, and nothing else.
+					if !strings.Contains(spec, "target="+buildCacheDir) {
+						t.Errorf("build dir %q: mount %q is read-only", dir, spec)
+					}
 				default:
 					t.Errorf("build dir %q: mount %q has an unexpected field %q", dir, spec, key)
 				}
