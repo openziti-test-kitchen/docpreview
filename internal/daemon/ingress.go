@@ -440,11 +440,11 @@ const runHookRepeat = time.Minute
 
 // runHook asks nfpreview to look at one CI run: POST {"repo": "owner/name", "run_id": N}.
 //
-// Unsigned on purpose. The caller is a workflow step and holds no webhook secret. The body is only a pointer: the daemon reads the run, its pull request and its
-// commit from the platform's API and acts on that, so the most a forged request can do is make
-// nfpreview fetch a report that a real run of a configured workflow really produced. A repeat for
-// the same run within runHookRepeat is dropped, so the hook cannot be used to make nfpreview
-// download one artifact over and over.
+// Unsigned on purpose. The caller is a workflow step and holds no webhook secret. The body is only
+// a pointer: the daemon reads the run, its pull request and its commit from the platform's API and
+// acts on that, so the most a forged request can do is make nfpreview fetch a report that a real
+// run of a configured workflow really produced. A repeat for the same run within runHookRepeat is
+// dropped, so the hook cannot be used to make nfpreview download one artifact over and over.
 func (i *Ingress) runHook(platform model.Platform) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var body struct {

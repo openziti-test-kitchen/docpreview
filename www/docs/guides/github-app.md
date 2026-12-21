@@ -124,7 +124,7 @@ Under **Subscribe to events**, tick:
 
 - ✅ **Pull request**
 - ✅ **Push**, only if you want the default branch's permanent preview kept current
-- ✅ **Workflow run**, only if a repository serves [CI reports](./ci-reports.md) beside its previews
+- ✅ **Workflow run**, only if a repository serves [CI reports](./ci-reports.md) on the dashboard
 
 Nothing else. Every other event is ignored, and extra subscriptions only waste deliveries.
 
