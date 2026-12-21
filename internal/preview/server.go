@@ -155,3 +155,6 @@ func withPreviewHeaders(next http.Handler) http.Handler {
 		next.ServeHTTP(w, r)
 	})
 }
+
+// Files serves the static files under root, GET and HEAD only, with a plain 404.
+func Files(root string) http.Handler { return &fileServer{root: root} }

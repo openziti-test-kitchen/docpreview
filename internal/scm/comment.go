@@ -93,6 +93,9 @@ func RenderComment(r Report) string {
 	if r.URL != "" {
 		preview = fmt.Sprintf("[Preview](%s)", r.URL)
 	}
+	for _, l := range r.Links {
+		preview += fmt.Sprintf(" · [%s](%s)", escapeLinkText(l.Title), l.URL)
+	}
 
 	commit := "—"
 	if r.Commit != "" {
@@ -138,6 +141,12 @@ func RenderComment(r Report) string {
 	}
 
 	return b.String()
+}
+
+// escapeLinkText keeps a title from a repository's .nfpreview.yml from breaking out of the link
+// text or the table cell.
+func escapeLinkText(s string) string {
+	return strings.NewReplacer("[", "\\[", "]", "\\]", "|", "\\|", "\n", " ", "\r", " ").Replace(s)
 }
 
 func stateIcon(s State) string {

@@ -114,6 +114,7 @@ Under **Repository permissions**, set exactly these and nothing else:
 | **Pull requests** | Read and write | Post and edit the preview comment |
 | **Checks** | Read and write | Write the check run |
 | **Metadata** | Read-only | Mandatory. GitHub adds it automatically |
+| **Actions** | Read-only | Optional. Download CI reports; see [Serve a CI report](./ci-reports.md) |
 
 Leave every other permission at **No access**. Anything more is scope you did not need and now have to justify.
 
@@ -123,6 +124,7 @@ Under **Subscribe to events**, tick:
 
 - ✅ **Pull request**
 - ✅ **Push**, only if you want the default branch's permanent preview kept current
+- ✅ **Workflow run**, only if a repository serves [CI reports](./ci-reports.md) beside its previews
 
 Nothing else. Every other event is ignored, and extra subscriptions only waste deliveries.
 

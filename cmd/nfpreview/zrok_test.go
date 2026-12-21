@@ -1,6 +1,7 @@
 package main
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/netfoundry/docpreview/internal/expose"
@@ -62,5 +63,18 @@ func TestChoosingAZrokEnvironmentWhenNothingIsStored(t *testing.T) {
 				t.Errorf("ambiguous = %v, want %v", ambiguous, tc.ambiguous)
 			}
 		})
+	}
+}
+
+func TestZrokAccessNeedsAHomeAndOneShareToken(t *testing.T) {
+	for _, args := range [][]string{
+		{"sharetoken"},
+		{"-zrok-home", " ", "sharetoken"},
+		{"-zrok-home", t.TempDir()},
+		{"-zrok-home", t.TempDir(), "a", "b"},
+	} {
+		if err := cmdZrokAccess(args); err == nil || !strings.Contains(err.Error(), "usage:") {
+			t.Errorf("%q: got %v, want the usage error", args, err)
+		}
 	}
 }

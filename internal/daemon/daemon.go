@@ -51,6 +51,9 @@ type Daemon struct {
 	store   *store.Store
 	exposer expose.Exposer
 
+	// reportLocks serializes report fetches per preview.
+	reportLocks sync.Map
+
 	// clients maps a platform to the client that talks to it. Guarded by mu:
 	// the GitHub client cannot be built until the vault is unlocked, which the
 	// setup page can do long after the daemon started serving. See SetClient.
@@ -1777,6 +1780,8 @@ func (d *Daemon) Handle(ctx context.Context, ev scm.Event) error {
 		return d.handleBuild(ctx, ev)
 	case scm.EventTeardown:
 		return d.handleTeardown(ctx, ev)
+	case scm.EventRun:
+		return d.handleRun(ctx, ev)
 	default:
 		return fmt.Errorf("unknown event kind %q", ev.Kind)
 	}
@@ -2331,6 +2336,9 @@ func (d *Daemon) teardown(ctx context.Context, pr model.PullRequest, previewID s
 	}
 	if err := os.RemoveAll(filepath.Join(d.cfg.WorkspacesDir(), previewID)); err != nil {
 		errs = append(errs, fmt.Errorf("removing workspace: %w", err))
+	}
+	if err := os.RemoveAll(d.reportsRoot(previewID)); err != nil {
+		errs = append(errs, fmt.Errorf("removing reports: %w", err))
 	}
 	// The package cache is **not** removed here. It is keyed on the repository, so it belongs to
 	// every pull request against that repository rather than to this one — deleting it would make
@@ -3503,6 +3511,10 @@ func (d *Daemon) announce(r scm.Report) {
 	if r.UpdatedAt.IsZero() {
 		r.UpdatedAt = time.Now()
 	}
+	// The comment needs an address a reviewer can open, so no dashboard URL means no links.
+	if base := strings.TrimSpace(d.cfg.DashboardURL); base != "" && r.State == scm.StateReady && r.Links == nil {
+		r.Links = d.reportLinks(r.PreviewID, r.Commit, base)
+	}
 
 	d.publisher.send(r, client)
 }
@@ -3963,6 +3975,15 @@ type StatusPreview struct {
 	// a fourth copy to keep in step. Empty for the local platform, which has no web
 	// interface at all; the page renders a link only when it is set.
 	PRURL string `json:"pr_url,omitempty"`
+
+	// Reports are the CI reports for the commit the preview shows.
+	Reports []StatusReport `json:"reports,omitempty"`
+}
+
+// StatusReport is one served CI report.
+type StatusReport struct {
+	Title string `json:"title"`
+	URL   string `json:"url"`
 }
 
 // Status summarizes the daemon's state.
@@ -4056,6 +4077,9 @@ func (d *Daemon) Status(ctx context.Context) (Status, error) {
 			Reason:    p.Reason,
 			UpdatedAt: p.UpdatedAt,
 			PRURL:     p.PR.WebURL(),
+		}
+		for _, l := range d.reportLinks(p.PreviewID, p.Commit, "") {
+			sp.Reports = append(sp.Reports, StatusReport{Title: l.Title, URL: l.URL})
 		}
 
 		// Building wins over queued: a push that supersedes a running build

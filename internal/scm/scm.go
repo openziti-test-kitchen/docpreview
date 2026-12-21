@@ -15,6 +15,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"strings"
 	"time"
 
@@ -108,6 +109,14 @@ type Report struct {
 	//
 	// It governs the comment alone. A check run or build status is written either way.
 	UpdateOnly bool
+
+	// Links are extra sites for the preview, such as a failed visual regression report.
+	Links []Link
+}
+
+type Link struct {
+	Title string
+	URL   string
 }
 
 // DefaultTitle is the heading used when preview.title is not set.
@@ -206,7 +215,41 @@ const (
 	EventBuild EventKind = "build"
 	// EventTeardown means "this pull request is over; clean up".
 	EventTeardown EventKind = "teardown"
+	// EventRun means a CI workflow run on this pull request finished. It may carry a report to
+	// serve on the dashboard.
+	EventRun EventKind = "run"
 )
+
+// WorkflowRun is a CI run, as nfpreview needs it to fetch or drop a report.
+type WorkflowRun struct {
+	ID int64
+	// Path is the workflow file, e.g. ".github/workflows/visual-regression.yml".
+	Path string
+	// Status is "completed" once the run is over. A run that asks for its own report from a
+	// failing step is still "in_progress".
+	Status string
+	// Conclusion is "success", "failure" and so on once Status is "completed".
+	Conclusion string
+	HTMLURL    string
+}
+
+// RunReader is implemented by clients that can look up a CI run and download its artifacts.
+//
+// Optional, so a platform client may lack it.
+type RunReader interface {
+	// WorkflowRun looks up a run and the pull request it ran for. A run for a fork, or for
+	// no pull request, is an error.
+	WorkflowRun(ctx context.Context, repo model.Repo, runID int64) (model.PullRequest, WorkflowRun, error)
+
+	// RepoFile reads one file from the repository at a commit. A missing file returns
+	// (nil, nil).
+	RepoFile(ctx context.Context, pr model.PullRequest, ref, path string) ([]byte, error)
+
+	// DownloadArtifact writes the named artifact of a run, a zip, to w, and reports whether
+	// the run had one. At most limit bytes are written.
+	DownloadArtifact(ctx context.Context, pr model.PullRequest, runID int64, name string,
+		w io.Writer, limit int64) (bool, error)
+}
 
 // Event is a normalized webhook delivery.
 type Event struct {
@@ -228,6 +271,9 @@ type Event struct {
 	// Creating a branch preview stays where it was: adding a project, the startup backfill, and
 	// the button on the project card. All three are somebody asking.
 	Refresh bool
+
+	// Run is the CI run for an EventRun.
+	Run *WorkflowRun
 }
 
 // RepoChecker is implemented by clients that can verify their credential reaches one

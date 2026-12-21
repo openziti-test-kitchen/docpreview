@@ -60,6 +60,7 @@ const sidebars: SidebarsConfig = {
     'guides/webhook-tunnel',
     'guides/zrok2',
     'guides/frontdoor',
+    'guides/ci-reports',
     // Deployment, after the pages about getting one instance working: nobody installs
     // a service, containerises or moves an installation they have not run yet.
     'guides/linux-service',

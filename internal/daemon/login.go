@@ -77,6 +77,9 @@ func openPath(p string) bool {
 		return true
 	case strings.HasPrefix(p, expose.MountPrefix):
 		return true
+	case strings.HasPrefix(p, reportFilesRoute):
+		// Gated by its signed token instead, see reportserve.go.
+		return true
 	default:
 		return false
 	}

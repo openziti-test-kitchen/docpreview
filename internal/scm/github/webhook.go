@@ -48,6 +48,8 @@ func (c *Client) VerifyWebhook(_ context.Context, headers map[string][]string, b
 		return c.pullRequestEvent(body, delivery)
 	case "push":
 		return c.pushEvent(body, delivery)
+	case "workflow_run":
+		return c.workflowRunEvent(body, delivery)
 	case "ping":
 		c.log.Info("received github ping", "delivery", delivery)
 		return nil, nil

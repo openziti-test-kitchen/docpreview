@@ -44,6 +44,13 @@ type Ingress struct {
 	comments CommentReader
 	log      *slog.Logger
 
+	// runSeen is when each run hook was last accepted, for runHook's repeat filter.
+	runMu   sync.Mutex
+	runSeen map[string]time.Time
+
+	// reports signs the addresses CI reports are served at. See reportserve.go.
+	reports *reportSigner
+
 	// secrets is the setup surface. Nil when the caller did not wire one, in
 	// which case the routes are absent rather than refusing — a daemon with no
 	// credential management should not advertise one.
@@ -134,6 +141,7 @@ func NewIngress(d *Daemon, clients map[model.Platform]scm.Client, comments Comme
 		clients:  maps.Clone(clients),
 		comments: comments,
 		log:      log.With("component", "ingress"),
+		reports:  newReportSigner(),
 	}
 }
 
@@ -166,6 +174,7 @@ func (i *Ingress) routes() http.Handler {
 	mux.HandleFunc("POST /webhook/github", i.webhook(model.PlatformGitHub))
 	mux.HandleFunc("POST /webhook/bitbucket", i.webhook(model.PlatformBitbucket))
 	mux.HandleFunc("POST /webhook/local", i.webhook(model.PlatformLocal))
+	mux.HandleFunc("POST /webhook/github/run", i.runHook(model.PlatformGitHub))
 	mux.HandleFunc("GET /healthz", i.healthz)
 	mux.HandleFunc("GET /readyz", i.readyz)
 	mux.HandleFunc("GET /status", i.status)
@@ -182,6 +191,8 @@ func (i *Ingress) routes() http.Handler {
 	mux.HandleFunc("GET /logs/{preview}", i.listLogs)
 	mux.HandleFunc("GET /logs/{preview}/download", i.downloadLog)
 	mux.HandleFunc("GET /logs/{preview}/download/{build}", i.downloadLog)
+	mux.HandleFunc("GET /reports/{preview}/{slug}/{path...}", i.openReport)
+	mux.HandleFunc("GET /report-files/{token}/{preview}/{slug}/{path...}", i.serveReport)
 
 	mux.HandleFunc("GET /{$}", i.dashboard)
 
@@ -397,7 +408,13 @@ func (i *Ingress) webhook(platform model.Platform) http.HandlerFunc {
 		for _, ev := range events {
 			ev := ev
 			go func() {
-				ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+				// A run event downloads and unpacks an artifact, which takes longer than
+				// anything else a delivery starts.
+				timeout := 60 * time.Second
+				if ev.Kind == scm.EventRun {
+					timeout = 10 * time.Minute
+				}
+				ctx, cancel := context.WithTimeout(context.Background(), timeout)
 				defer cancel()
 
 				// A verified delivery still needs a project row. The signature proves
@@ -413,6 +430,70 @@ func (i *Ingress) webhook(platform model.Platform) http.HandlerFunc {
 				}
 			}()
 		}
+	}
+}
+
+// runRepo is what the repo field of a run hook may hold: owner/name in GitHub's alphabet.
+var runRepo = regexp.MustCompile(`^[A-Za-z0-9-]{1,39}/[A-Za-z0-9._-]{1,100}$`)
+
+const runHookRepeat = time.Minute
+
+// runHook asks nfpreview to look at one CI run: POST {"repo": "owner/name", "run_id": N}.
+//
+// Unsigned on purpose. The caller is a workflow step and holds no webhook secret. The body is only a pointer: the daemon reads the run, its pull request and its
+// commit from the platform's API and acts on that, so the most a forged request can do is make
+// nfpreview fetch a report that a real run of a configured workflow really produced. A repeat for
+// the same run within runHookRepeat is dropped, so the hook cannot be used to make nfpreview
+// download one artifact over and over.
+func (i *Ingress) runHook(platform model.Platform) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Repo  string `json:"repo"`
+			RunID int64  `json:"run_id"`
+		}
+		dec := json.NewDecoder(io.LimitReader(r.Body, 4096))
+		if err := dec.Decode(&body); err != nil || !runRepo.MatchString(body.Repo) || body.RunID <= 0 {
+			http.Error(w, `bad request: want {"repo": "owner/name", "run_id": N}`, http.StatusBadRequest)
+			return
+		}
+		owner, name, _ := strings.Cut(body.Repo, "/")
+		repo := model.Repo{Platform: platform, Owner: owner, Name: name}
+
+		// the same answer whatever happens next, so the reply does not reveal which repositories
+		// have projects
+		w.WriteHeader(http.StatusAccepted)
+		io.WriteString(w, "accepted\n")
+
+		key := fmt.Sprintf("%s/%s#%d", platform, strings.ToLower(body.Repo), body.RunID)
+		now := time.Now()
+		i.runMu.Lock()
+		if i.runSeen == nil {
+			i.runSeen = map[string]time.Time{}
+		}
+		for k, t := range i.runSeen {
+			if now.Sub(t) > runHookRepeat {
+				delete(i.runSeen, k)
+			}
+		}
+		_, repeat := i.runSeen[key]
+		if !repeat {
+			i.runSeen[key] = now
+		}
+		i.runMu.Unlock()
+		if repeat {
+			return
+		}
+
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+			defer cancel()
+			if !i.daemon.DeliveryAllowed(ctx, repo) {
+				return
+			}
+			if err := i.daemon.ReportRun(ctx, repo, body.RunID); err != nil {
+				i.log.Info("run hook", "repo", repo.String(), "run", body.RunID, "error", err)
+			}
+		}()
 	}
 }
 

@@ -224,6 +224,8 @@ func cmdZrok(args []string) error {
 		return cmdZrokEnable(args[1:])
 	case "disable":
 		return cmdZrokDisable(args[1:])
+	case "access":
+		return cmdZrokAccess(args[1:])
 	default:
 		usage()
 		return fmt.Errorf("zrok: unknown subcommand %q", args[0])
@@ -542,6 +544,31 @@ func cmdZrokDisable(args []string) error {
 	}
 	fmt.Fprintln(os.Stderr, "the zrok environment was disabled")
 	fmt.Fprintln(os.Stderr, "the reserved names survive, so republishing restores the same URLs")
+	return nil
+}
+
+// cmdZrokAccess lets another zrok environment dial a share by its token, and keeps that access.
+//
+// For setting up a caller, such as a CI job that posts to the webhook over OpenZiti. It reads no
+// nfpreview config because the environment belongs to the caller.
+func cmdZrokAccess(args []string) error {
+	fs := flag.NewFlagSet("zrok access", flag.ExitOnError)
+	home := fs.String("zrok-home", "", "required: the caller's zrok environment directory (its .zrok2)")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if strings.TrimSpace(*home) == "" || fs.NArg() != 1 {
+		return errors.New("usage: nfpreview zrok access -zrok-home <dir> <share-token>")
+	}
+	if err := useZrokHome(*home); err != nil {
+		return err
+	}
+	token, err := expose.ZrokAccess(context.Background(), fs.Arg(0))
+	if err != nil {
+		return err
+	}
+	fmt.Println(token)
+	fmt.Fprintf(os.Stderr, "this environment can now dial %s; the line above is the access token\n", fs.Arg(0))
 	return nil
 }
 
