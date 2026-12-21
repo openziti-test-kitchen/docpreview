@@ -901,6 +901,7 @@ func (s Server) VaultPath() string     { return filepath.Join(s.DataDir, "vault.
 func (s Server) DatabasePath() string  { return filepath.Join(s.DataDir, "nfpreview.db") }
 func (s Server) WorkspacesDir() string { return filepath.Join(s.DataDir, "workspaces") }
 func (s Server) ArtifactsDir() string  { return filepath.Join(s.DataDir, "artifacts") }
+func (s Server) ReportsDir() string    { return filepath.Join(s.DataDir, "reports") }
 func (s Server) LogsDir() string       { return filepath.Join(s.DataDir, "logs") }
 
 // ZrokDir is this installation's own zrok environment, when it is not using the machine's.
@@ -967,6 +968,56 @@ const RepoConfigName = ".nfpreview.yml"
 type RepoConfig struct {
 	Build  RepoBuild  `yaml:"build"`
 	Detect RepoDetect `yaml:"detect"`
+
+	Reports []RepoReport `yaml:"reports"`
+}
+
+// RepoReport names a workflow artifact that holds a static site, such as a visual regression
+// report, for nfpreview to serve behind the dashboard's login at /reports/<preview>/<slug>/.
+//
+// When a run of Workflow fails, nfpreview downloads Artifact from it and serves Dir from inside
+// the zip. When a later run passes, the report is removed. Nothing here is specific to any one
+// test tool or site generator: any artifact holding an index.html works.
+type RepoReport struct {
+	// Workflow is the workflow file name, e.g. "visual-regression.yml".
+	Workflow string `yaml:"workflow"`
+
+	Artifact string `yaml:"artifact"`
+
+	// Dir is the folder inside the artifact to serve. Empty serves the artifact root.
+	Dir string `yaml:"dir"`
+
+	// Title is the link text in the pull request comment and on the dashboard. Empty means
+	// the artifact name.
+	Title string `yaml:"title"`
+}
+
+// Slug is the report's path segment: its artifact name, lowercased.
+func (r RepoReport) Slug() string { return strings.ToLower(r.Artifact) }
+
+func (r RepoReport) TitleOrDefault() string {
+	if t := strings.TrimSpace(r.Title); t != "" {
+		return t
+	}
+	return r.Artifact
+}
+
+// reportName is what a workflow file name and an artifact name may be written in. Both end up in
+// a URL path and a directory name.
+var reportName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$`)
+
+// ReportFor returns the report configured for a workflow, matched on the workflow's file name.
+func (c RepoConfig) ReportFor(workflowPath string) (RepoReport, bool) {
+	file := workflowPath
+	if i := strings.LastIndex(file, "/"); i >= 0 {
+		file = file[i+1:]
+	}
+	for _, r := range c.Reports {
+		if strings.EqualFold(r.Workflow, file) {
+			return r, true
+		}
+	}
+	return RepoReport{}, false
 }
 
 // RepoBuild describes how to turn the repository into a directory of static
@@ -1110,15 +1161,19 @@ func DefaultRepoConfig() RepoConfig {
 // LoadRepoConfig reads .nfpreview.yml from the root of a checked-out
 // repository. A missing file yields the defaults.
 func LoadRepoConfig(repoRoot string) (RepoConfig, error) {
-	cfg := DefaultRepoConfig()
-
 	raw, err := os.ReadFile(filepath.Join(repoRoot, RepoConfigName))
 	if os.IsNotExist(err) {
-		return cfg, nil
+		return DefaultRepoConfig(), nil
 	}
 	if err != nil {
-		return cfg, fmt.Errorf("reading %s: %w", RepoConfigName, err)
+		return DefaultRepoConfig(), fmt.Errorf("reading %s: %w", RepoConfigName, err)
 	}
+	return ParseRepoConfig(raw)
+}
+
+// ParseRepoConfig parses the contents of a .nfpreview.yml onto the defaults.
+func ParseRepoConfig(raw []byte) (RepoConfig, error) {
+	cfg := DefaultRepoConfig()
 	if err := yaml.Unmarshal(raw, &cfg); err != nil {
 		return cfg, fmt.Errorf("parsing %s: %w", RepoConfigName, err)
 	}
@@ -1170,6 +1225,30 @@ func (c *RepoConfig) validate() error {
 		return fmt.Errorf("build.base_url: %w", err)
 	}
 	c.Build.BaseURL = base
+
+	seen := map[string]bool{}
+	for i, r := range c.Reports {
+		if !reportName.MatchString(r.Workflow) {
+			return fmt.Errorf("reports[%d].workflow: must be a workflow file name such as "+
+				"visual-regression.yml, got %q", i, r.Workflow)
+		}
+		if !reportName.MatchString(r.Artifact) {
+			return fmt.Errorf("reports[%d].artifact: must be letters, digits, . _ and - only, got %q",
+				i, r.Artifact)
+		}
+		if r.Dir != "" {
+			if err := CheckRepoPath(r.Dir); err != nil {
+				return fmt.Errorf("reports[%d].dir: %w", i, err)
+			}
+		}
+		if len(r.Title) > 100 {
+			return fmt.Errorf("reports[%d].title: longer than 100 characters", i)
+		}
+		if seen[r.Slug()] {
+			return fmt.Errorf("reports[%d].artifact: %q is listed twice", i, r.Artifact)
+		}
+		seen[r.Slug()] = true
+	}
 
 	return nil
 }

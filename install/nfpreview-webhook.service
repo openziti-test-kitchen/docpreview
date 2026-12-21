@@ -28,6 +28,7 @@ ExecStart=/usr/local/bin/nfpreview webhook-only \
   -zrok-name nfpreview \
   -zrok-home /var/lib/nfpreview/zrok2 \
   -path /webhook/github \
+  -path /webhook/github/run \
   -path /webhook/bitbucket
 
 # Restarted rather than left dead. The zrok controller does time out, and while the process is

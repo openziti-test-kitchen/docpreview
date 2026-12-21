@@ -249,6 +249,37 @@ Under `docker`, when neither the project nor this file names a script, NetFoundr
 with the rules above. If not, the daemon logs that and the globs decide. There's no extension: the shebang picks the
 interpreter. The default isn't used under `local`, because any pull request could add the file.
 
+## `reports`
+
+Static sites your CI produces, served behind the dashboard's login. A failed visual regression run is the usual one:
+instead of downloading the report zip, a reviewer clicks a link in the preview comment.
+
+```yaml
+reports:
+  - workflow: visual-regression.yml    # the workflow file name
+    artifact: visual-regression-report # the name the workflow uploads it under
+    dir: playwright-report             # the folder inside the zip to serve; blank serves the root
+    title: Visual diff                 # the link text; blank uses the artifact name
+```
+
+When a run of `workflow` fails, NetFoundry Preview downloads `artifact` from that run and serves `dir` from it at
+`/reports/<preview>/<artifact>/` on the dashboard. The comment's Preview cell and the dashboard row get a link. The
+comment links it only when `dashboard_url` is set. When a later run passes, the report and the links go away. A
+cancelled or skipped run changes nothing.
+
+Nothing here is tied to a test tool or a site generator. Any artifact holding a static site works: Playwright,
+Lighthouse, a coverage report.
+
+The file is read at the run's own commit, through the API, so a run that finishes before the preview's build still
+gets its report. The links show only while the report is for the commit the preview shows. The report is deleted
+with the preview.
+
+Limits: a 512 MB zip, 1 GB unpacked, 50,000 files. Only regular files are unpacked, and no entry may land outside its
+report.
+
+How the daemon learns about a run, and the GitHub App permission it needs, are in
+[Serve a CI report on the dashboard](../guides/ci-reports.md).
+
 ## A project overrides all of this
 
 If the repository has a [project](./projects.md), every build field the project sets wins over this file: driver,
@@ -263,6 +294,7 @@ one of the project's own. See [precedence, end to end](./projects.md#precedence-
 
 ## Related
 
+- [Serve a CI report on the dashboard](../guides/ci-reports.md)
 - [Server configuration](./configuration.md)
 - [Projects](./projects.md)
 - [Troubleshooting](../troubleshooting.md)

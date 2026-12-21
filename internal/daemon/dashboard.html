@@ -22,6 +22,7 @@
   --warning:  #fab219;
   --serious:  #ec835a;
   --critical: #d03b3b;
+  --report:   #f26b0f;  /* a passing build with a CI report, such as a visual diff */
   --idle:     #898781;
 
   --term-bg:  #14140f;
@@ -1416,6 +1417,11 @@ h2.pedit-title {
   border-left: 1px solid var(--hairline);
 }
 .row .go[href]:hover { color: var(--ink); text-decoration: underline }
+/* A CI report chip opens the report. It sits in the head button, so it is a span with a click
+   handler: an anchor inside a button is invalid markup. */
+.row .head .pills { display: flex; gap: 0.4rem; justify-content: flex-end }
+.pill.report { cursor: pointer; color: var(--ink) }
+.pill.report:hover { border-color: var(--report) }
 /* The pull request link borrows Open's look — same border-left, same padding — because
    they are the same kind of thing in the same strip. Quieter, because Open is what
    somebody reaches for from a list of previews and this is the secondary destination. */
@@ -2689,7 +2695,8 @@ function renderList() {
       // sits between the head — whose last cell is the relative time — and Open, so the
       // reading order is what happened, when, where to discuss it, where to look at it.
       item.innerHTML = `<div class="row"><button class="head"></button>` +
-        `<a class="go pr" data-role="row-pr"></a><a class="go"></a></div>`;
+        `<a class="go pr" data-role="row-pr"></a>` +
+        `<a class="go"></a></div>`;
       item.querySelector(".head").onclick = () => toggle(g.name);
     }
 
@@ -2763,7 +2770,7 @@ function updateHead(item, g) {
   // branch, pill and all — once a second to move one timestamp. Rebuilding markup to update a
   // string that has its own element is the churn; the element is right there.
   const sig = [p.preview_id, p.state, p.url, p.branch, p.number,
-               ui.open === g.name].join("|");
+               JSON.stringify(g.list.map(q => q.reports || [])), ui.open === g.name].join("|");
   const when = rowWhen(p);
 
   const head = item.querySelector(".head");
@@ -2781,7 +2788,18 @@ function updateHead(item, g) {
 
   head.dataset.sig = sig;
 
-  head.style.setProperty("--edge", s.color);
+  // A passing build with a CI report, such as a failed visual regression run, is not plain
+  // green: the edge goes orange and each report gets a chip before the state pill. Every preview
+  // of the project gets its chips, since the row shows only the newest; another preview's chip
+  // names its pull request or branch.
+  const reports = g.list.flatMap(q => (q.reports || []).map(r => ({
+    title: q.preview_id === p.preview_id ? r.title : `${r.title} ${q.number > 0 ? "#" + q.number : q.branch}`,
+    url: reportHref(r.url),
+  }))).filter(r => r.url);
+  head.style.setProperty("--edge", reports.length && p.state === "ready" ? "var(--report)" : s.color);
+  const chips = reports.map(r =>
+    `<span class="pill report" data-href="${esc(r.url)}" title="Open ${esc(r.title)}" ` +
+    `style="--edge:var(--report)"><span class="dot"></span>${esc(r.title)} ↗</span>`).join("");
   head.innerHTML = `
     <span class="caret">▶</span>
     <span class="who">
@@ -2789,16 +2807,28 @@ function updateHead(item, g) {
       <span class="branch">${esc(p.branch)}</span>
     </span>
     <span class="grow"></span>
-    <span class="pill${s.work ? " work" : s.spin ? " spin" : ""}" style="--edge:${s.color}">
+    <span class="pills">${chips}<span class="pill${s.work ? " work" : s.spin ? " spin" : ""}" style="--edge:${s.color}">
       <span class="dot"></span>${esc(s.label)}
-    </span>
+    </span></span>
     <span class="when${isLive(p.state) ? " ticking" : ""}">${when}</span>`;
 
   updateRowPR(item.querySelector('[data-role="row-pr"]'), p);
+  for (const el of head.querySelectorAll(".pill.report")) {
+    el.onclick = e => {
+      e.stopPropagation();
+      window.open(el.dataset.href, "_blank", "noopener,noreferrer");
+    };
+  }
   // The Open link is the *last* .go, since the pull request link shares the class to
   // share the look.
   const gos = item.querySelectorAll(".go");
   updateGoLink(gos[gos.length - 1], p);
+}
+
+// reportHref is a report's address, or "" for one the page will not open. The daemon sends its
+// own /reports/ path.
+function reportHref(u) {
+  return String(u ?? "").startsWith("/reports/") ? String(u) : safeURL(u);
 }
 
 // updateRowPR points the row's pull request link at the pull request.
@@ -3323,7 +3353,7 @@ function updateBody(item, g) {
 }
 
 function updatePicker(sel, g) {
-  const sig = g.list.map(p => `${p.preview_id}:${p.state}:${pickerWhen(p)}`).join("|");
+  const sig = g.list.map(p => `${p.preview_id}:${p.state}:${pickerWhen(p)}:${(p.reports || []).length}`).join("|");
 
   // A <select> being rewritten while its dropdown is open closes it, with no
   // visible cause — you reach for an older preview, a build finishes somewhere
@@ -3345,6 +3375,7 @@ function updatePicker(sel, g) {
         `${esc(p.branch)}${p.number > 0 ? ` · #${p.number}` : ""} · ${esc(state(p.state).label)}` +
         // Omitted rather than left as a trailing separator: a live preview has no time here.
         `${when ? " · " + esc(when) : ""}` +
+        (p.reports || []).map(r => ` · ${esc(r.title)}`).join("") +
         `</option>`;
     }).join("");
   }

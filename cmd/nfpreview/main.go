@@ -176,6 +176,7 @@ browser on it — and "zrok use", which the daemon reads at startup:
   nfpreview zrok register <link>         Turn that link into an account and enrol
   nfpreview zrok enable                  Enrol with an account token you already have
   nfpreview zrok disable -yes            Remove this host from the account
+  nfpreview zrok access -zrok-home D T   Let the zrok environment in D dial share T, for good
 
 There are two possible zrok environments and they are usually different accounts: the
 machine's ~/.zrok2, which the zrok CLI uses, and this installation's own beside the

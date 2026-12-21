@@ -542,3 +542,26 @@ func orDefaultEndpoint(s string) string {
 	}
 	return s
 }
+
+// ZrokAccess gives the environment in force a dial policy on someone's share, and keeps it.
+//
+// The environment's own OpenZiti identity can then dial the share's service by share token, with
+// no zrok code on the dialing side. `zrok2 access private` does the same call but
+// deletes the access when it exits, so it cannot set up a caller that runs later, such as a CI job.
+// The controller does not check the share's mode, so a public share can be dialed this way too.
+//
+// The answer is the frontend token, which is what `zrok2` calls the access when removing it.
+func ZrokAccess(ctx context.Context, shareToken string) (string, error) {
+	root, err := environment.LoadRoot()
+	if err != nil {
+		return "", fmt.Errorf("loading the zrok environment directory: %w", err)
+	}
+	if !root.IsEnabled() {
+		return "", errors.New("this zrok environment is not enabled; run 'zrok2 enable' in it first")
+	}
+	acc, err := sdk.CreateAccess(root, &sdk.AccessRequest{ShareToken: shareToken})
+	if err != nil {
+		return "", fmt.Errorf("zrok refused access to share %q: %w", shareToken, err)
+	}
+	return acc.Token, nil
+}
