@@ -224,3 +224,90 @@ func TestTeardownClearsRunningAndCommitState(t *testing.T) {
 		t.Error("teardown leaked the commit lock; the map would grow without bound")
 	}
 }
+
+// TestSameCommitLeavesTheRunningBuildAlone. GitHub sends ready_for_review and reopened for a
+// commit it has already sent. On zrok#1314 that event cancelled a build of 6ded1ad ninety
+// seconds in, and the cancelled build's cleanup then deleted the replacement's checkout.
+func TestSameCommitLeavesTheRunningBuildAlone(t *testing.T) {
+	_, d, st := testIngress(t, &fakeClient{})
+
+	pr := model.PullRequest{
+		Repo:   model.Repo{Platform: model.PlatformGitHub, Owner: "acme", Name: "docs"},
+		Number: 42, Branch: "feature/x", BaseBranch: "main",
+		HeadSHA: "6ded1ad9b83324c71d1c1bfa1a5f2434f17f8a8d",
+	}
+	id := pr.PreviewID()
+
+	cancelled := false
+	inFlight := &build{pr: pr, cancel: func() { cancelled = true }}
+	d.mu.Lock()
+	d.running[id] = inFlight
+	d.mu.Unlock()
+
+	if err := d.Handle(context.Background(), scm.Event{Kind: scm.EventBuild, PR: pr}); err != nil {
+		t.Fatal(err)
+	}
+
+	if cancelled {
+		t.Error("an event for the commit already building cancelled the build")
+	}
+	if !d.isCurrent(id, inFlight) {
+		t.Error("the running build is no longer current")
+	}
+	if jobs, err := st.PendingJobs(t.Context()); err != nil {
+		t.Fatal(err)
+	} else if len(jobs) != 0 {
+		t.Errorf("%d jobs queued for a commit already building, want 0", len(jobs))
+	}
+}
+
+// TestSameCommitOnANewBaseStillReplacesTheBuild: the base decides which files count as
+// changed, so a retargeted pull request is a different build even at the same commit.
+func TestSameCommitOnANewBaseStillReplacesTheBuild(t *testing.T) {
+	_, d, _ := testIngress(t, &fakeClient{})
+
+	pr := model.PullRequest{
+		Repo:   model.Repo{Platform: model.PlatformGitHub, Owner: "acme", Name: "docs"},
+		Number: 42, Branch: "feature/x", BaseBranch: "main", HeadSHA: "aaa",
+	}
+	cancelled := false
+	d.mu.Lock()
+	d.running[pr.PreviewID()] = &build{pr: pr, cancel: func() { cancelled = true }}
+	d.mu.Unlock()
+
+	retargeted := pr
+	retargeted.BaseBranch = "release"
+	if err := d.Handle(context.Background(), scm.Event{Kind: scm.EventBuild, PR: retargeted}); err != nil {
+		t.Fatal(err)
+	}
+	if !cancelled {
+		t.Error("a build against the old base was left running")
+	}
+}
+
+// TestRebuildReplacesARunningBuildOfTheSameCommit: an operator's rebuild is the one request
+// that means "throw the running build away", whatever commit it is on.
+func TestRebuildReplacesARunningBuildOfTheSameCommit(t *testing.T) {
+	_, d, st := testIngress(t, &fakeClient{})
+
+	pr := model.PullRequest{
+		Repo:   model.Repo{Platform: model.PlatformGitHub, Owner: "acme", Name: "docs"},
+		Number: 42, Branch: "feature/x", HeadSHA: "aaa",
+	}
+	cancelled := false
+	d.mu.Lock()
+	d.running[pr.PreviewID()] = &build{pr: pr, cancel: func() { cancelled = true }}
+	d.mu.Unlock()
+
+	if err := d.Handle(context.Background(), scm.Event{Kind: scm.EventBuild, PR: pr, Rebuild: true}); err != nil {
+		t.Fatal(err)
+	}
+	if !cancelled {
+		t.Error("a rebuild left the running build of the same commit in place")
+	}
+	if jobs, err := st.PendingJobs(t.Context()); err != nil {
+		t.Fatal(err)
+	} else if len(jobs) != 1 {
+		t.Errorf("%d jobs queued, want 1", len(jobs))
+	}
+}

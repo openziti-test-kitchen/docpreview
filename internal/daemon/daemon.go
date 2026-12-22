@@ -1943,7 +1943,7 @@ func (d *Daemon) RebuildPreview(ctx context.Context, previewID string) (bool, er
 			pr.HeadSHA = p.Commit
 		}
 		d.log.Info("rebuilding on request", "pr", pr.String(), "sha", pr.HeadSHA)
-		if err := d.handleBuild(ctx, scm.Event{Kind: scm.EventBuild, PR: pr}); err != nil {
+		if err := d.handleBuild(ctx, scm.Event{Kind: scm.EventBuild, PR: pr, Rebuild: true}); err != nil {
 			return false, err
 		}
 		return true, nil
@@ -2215,6 +2215,13 @@ func (d *Daemon) handleBuild(ctx context.Context, ev scm.Event) error {
 		return nil
 	}
 
+	// The same commit is already building: let it finish. See scm.Event.Rebuild.
+	if !ev.Rebuild && d.alreadyBuilding(pr) {
+		d.log.Info("already building this commit; leaving it to finish",
+			"pr", pr.String(), "sha", pr.HeadSHA)
+		return nil
+	}
+
 	// Report queued before enqueueing, not after.
 	//
 	// Enqueue wakes a worker, and a worker that claims the job reports "building"
@@ -2255,6 +2262,20 @@ func (d *Daemon) handleBuild(ctx context.Context, ev scm.Event) error {
 
 	d.nudge()
 	return nil
+}
+
+// alreadyBuilding reports whether a build of exactly this commit and base is running.
+//
+// The base is compared too, because it decides which files count as changed. An empty
+// commit never matches: a branch build without one builds whatever the tip is by then.
+func (d *Daemon) alreadyBuilding(pr model.PullRequest) bool {
+	if pr.HeadSHA == "" {
+		return false
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	b := d.running[pr.PreviewID()]
+	return b != nil && b.pr.HeadSHA == pr.HeadSHA && b.pr.BaseBranch == pr.BaseBranch
 }
 
 func (d *Daemon) handleTeardown(ctx context.Context, ev scm.Event) error {

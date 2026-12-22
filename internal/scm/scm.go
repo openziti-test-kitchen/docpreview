@@ -272,6 +272,15 @@ type Event struct {
 	// the button on the project card. All three are somebody asking.
 	Refresh bool
 
+	// Rebuild means somebody asked for this commit to be built again.
+	//
+	// Set by the operator's rebuild, and only there. Every other event for a commit that is
+	// already building leaves that build alone: GitHub sends ready_for_review and reopened
+	// for a commit it has already sent, and replacing a build halfway through to produce
+	// the same site again costs minutes and a comment edit for nothing. A rebuild is the
+	// one case where the running build is the thing being replaced.
+	Rebuild bool
+
 	// Run is the CI run for an EventRun.
 	Run *WorkflowRun
 }
