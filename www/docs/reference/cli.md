@@ -609,6 +609,8 @@ An allowlist, `GET` only, compiled in. There is no `-path`:
 /logs/{preview}/stream              a live build log
 /logs/{preview}/download            the whole log
 /logs/{preview}/download/{build}    one build's log
+/reports/{preview}/{slug}/...       a CI report, behind the login
+/report-files/{token}/...           the report's files, for the signed link the line above redirects to
 ```
 
 It is an allowlist so a route added to the daemon later stays private until someone adds it here.
