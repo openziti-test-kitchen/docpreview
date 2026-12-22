@@ -35,6 +35,10 @@ var dashboardPaths = []string{
 	"/logs/{preview}/download",         // the whole log
 	"/logs/{preview}/download/{build}", // one build's log
 	"/login",                           // the login form, when the daemon asks for one
+	// A CI report: the first is behind the login and redirects to the second, which the daemon
+	// serves only to a holder of the signed token it put in the redirect.
+	"/reports/{preview}/{slug}/{path...}",
+	"/report-files/{token}/{preview}/{slug}/{path...}",
 }
 
 // dashboardPostPaths are the routes that need POST as well.
