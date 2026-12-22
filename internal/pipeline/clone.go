@@ -12,6 +12,8 @@ package pipeline
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -67,7 +69,7 @@ func (w *Workspace) Remove() error {
 // process table, which is why the local build driver is documented as
 // trusted-repositories-only.
 func (c *Cloner) Clone(ctx context.Context, pr model.PullRequest, cloneURL string) (*Workspace, error) {
-	// One directory per build, not per preview.
+	// One directory per build, not per preview and not per commit.
 	//
 	// Two builds of the same pull request overlap by design: a newer push cancels
 	// the older build but does not wait for it, so the loser is still unwinding
@@ -75,6 +77,11 @@ func (c *Cloner) Clone(ctx context.Context, pr model.PullRequest, cloneURL strin
 	// other — the loser's cleanup deleting files under the winner, and a `.git`
 	// surviving a failed cleanup so the winner's `git remote add` finds an origin
 	// already there and the whole build fails on it.
+	//
+	// The two builds can be of the same commit: an operator's rebuild replaces a
+	// running build of the commit it is already building. Naming the directory by
+	// commit alone let the loser's cleanup delete the winner's checkout half a
+	// second after it was cloned, so the directory also carries a per-build suffix.
 	//
 	// Nesting under the preview ID keeps teardown's RemoveAll of the preview's
 	// directory working unchanged.
@@ -86,7 +93,11 @@ func (c *Cloner) Clone(ctx context.Context, pr model.PullRequest, cloneURL strin
 		return nil, fmt.Errorf("refusing to clone %s: %q is not a full commit sha", pr.String(), pr.HeadSHA)
 	}
 	previewDir := filepath.Join(c.root, pr.PreviewID())
-	dir := filepath.Join(previewDir, buildDirName(pr.HeadSHA))
+	name, err := buildDirName(pr.HeadSHA)
+	if err != nil {
+		return nil, err
+	}
+	dir := filepath.Join(previewDir, name)
 	// And the directory is checked on its own terms, so the RemoveAll below can only ever
 	// reach a workspace, whatever the two names above are made of in future.
 	if rel, err := filepath.Rel(c.root, dir); err != nil || rel == "." || rel == ".." ||
@@ -94,9 +105,9 @@ func (c *Cloner) Clone(ctx context.Context, pr model.PullRequest, cloneURL strin
 		return nil, fmt.Errorf("refusing to clone %s: its workspace would be outside %s", pr.String(), c.root)
 	}
 
-	// A leftover workspace for this same commit would leave stale files in the
-	// tree — deleted pages would still be there, and the preview would show
-	// documentation that no longer exists.
+	// The suffix makes a leftover at this path all but impossible. Cleared anyway: a
+	// stale tree would keep deleted pages, and the preview would show documentation
+	// that no longer exists.
 	if err := os.RemoveAll(dir); err != nil {
 		return nil, fmt.Errorf("clearing workspace: %w", err)
 	}
@@ -146,18 +157,22 @@ func (c *Cloner) Clone(ctx context.Context, pr model.PullRequest, cloneURL strin
 
 // buildDirName is the per-build directory under a preview's workspace.
 //
-// The commit, so two builds of one pull request never share a directory. Twelve
-// characters is enough that a collision needs a deliberate effort, and short
-// enough to keep paths well clear of Windows' limit — the workspace holds
-// node_modules, whose paths are the deepest thing this program creates.
-func buildDirName(sha string) string {
+// The commit, cut to twelve characters, then eight random hex characters. The commit
+// keeps the directory readable in a listing; the random part keeps two builds of one
+// commit apart. Both stay short to keep paths well clear of Windows' limit — the
+// workspace holds node_modules, whose paths are the deepest thing this program creates.
+func buildDirName(sha string) (string, error) {
 	if len(sha) > 12 {
 		sha = sha[:12]
 	}
 	if sha == "" {
-		return "build"
+		sha = "build"
 	}
-	return sha
+	var b [4]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", fmt.Errorf("naming workspace: %w", err)
+	}
+	return sha + "-" + hex.EncodeToString(b[:]), nil
 }
 
 // pruneSiblings removes this preview's workspaces from earlier commits.
